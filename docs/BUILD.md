@@ -50,7 +50,19 @@ Expected export summary (V3.6 production):
 - `12` mixed shapes: `[4,6,512], [4,4,512], [4,2,512], [4,1,1024], [4,1,512], [4,1,256], [2,6,512], [2,4,512], [2,2,512], [2,1,1024], [2,1,512], [2,1,256]`.
 - Do **not** pass `--packed-prefill` (rejected in V3.4 due to prefill regression and tighter memory headroom).
 
-## 5. Systemd Deployment
+## 5. Deployment (`llm-switch` & Systemd)
+
+**Recommended ([`nepenth/llm-switch`](https://github.com/nepenth/llm-switch)):** Drop [`profiles/mistral5-flash-flare.conf`](../profiles/mistral5-flash-flare.conf) into `/etc/llm-switch/profiles/` (replace `<EXPORT_TAG>` and set `LLM_SWITCH_FLARE_TRUST_ARGS` in `/etc/llm-switch/llm-switch.env`), then:
+
+```bash
+llm-switch validate mistral5-flash-flare
+llm-switch switch mistral5-flash-flare    # deploys both units; COHOSTED_SERVICES=0 leaves voice stopped
+llm-switch adopt mistral5-flash-flare     # track already-running units without restarting
+```
+
+Note: `profiles/mistral5-flash-flare.conf` supports split head/worker cache dirs (`FLARE_CACHE_DIR` / `FLARE_WORKER_CACHE_DIR`), `FLARE_CONFIG_FILE`, `FLARE_CONFIG_DIR`, and `COHOSTED_SERVICES=0` (so any co-hosted voice stack is paused before boot and stays stopped because Flash V3.6 uses full UMA headroom).
+
+**Manual systemd:**
 
 1. Copy `systemd/flare-rank1.service` to rank 1 `/etc/systemd/system/` and `systemd/flare-cluster.service` to rank 0 `/etc/systemd/system/`.
 2. Replace `<EXPORT_TAG>` and `<APPROVAL_KEY>` with your locally exported tag and signing key.

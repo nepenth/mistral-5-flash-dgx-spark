@@ -22,7 +22,7 @@ This repository documents and packages our **Hyperflare TP2 RoCEv2** serving rec
 3. **Memory & Concurrency Budget:**
    - Boot at **`--memory-limit -3G --kv-cache-limit 3145728`** (`3.0M` hot KV tokens = `12.7 GiB/GPU`) to retain full **`max_concurrency: 4`** with **`3.2 / 3.6 GiB`** `MemAvailable`, `Swap: 0B`, and `0` Xids.
    - Higher limits (e.g., `3.25M`) auto-throttle `max_concurrency` `4 → 2` in `model.rs:2565` due to rank 1 cache-budget headroom.
-4. **Startup Ordering:** Always start `flare-rank1.service` (NO core ref argument) before `flare-cluster.service` (`--tensor-parallel 2`). Use standard FHS paths (`/opt/flare`, `/var/cache/flare-flash-pruned`, `/var/lib/flare`) under a dedicated `nologin` `flare` user.
+4. **Startup Ordering & Switching:** Always manage switches via [`nepenth/llm-switch`](https://github.com/nepenth/llm-switch) using [`profiles/mistral5-flash-flare.conf`](profiles/mistral5-flash-flare.conf) (`COHOSTED_SERVICES=0` leaves co-hosted voice services stopped for full UMA headroom; use `llm-switch adopt` to record already-running units with zero downtime). When launching manually, always start `flare-rank1.service` (NO core ref argument) before `flare-cluster.service` (`--tensor-parallel 2`). Use standard FHS paths (`/opt/flare`, `/var/cache/flare-flash-pruned`, `/var/lib/flare`) under a dedicated `nologin` `flare` user.
 
 ## Public Repo Hygiene (MANDATORY)
 

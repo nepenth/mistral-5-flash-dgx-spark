@@ -96,7 +96,14 @@ Full reproducible build and patching steps live in [docs/BUILD.md](docs/BUILD.md
    # On rank 0:
    ROLE=rank0 ./scripts/export-core.sh
    ```
-4. **Serve via systemd** using [`systemd/flare-rank1.service`](systemd/flare-rank1.service) (rank 1 first) and [`systemd/flare-cluster.service`](systemd/flare-cluster.service) (rank 0), after replacing `<EXPORT_TAG>` and `<APPROVAL_KEY>`.
+4. **Serve via [`nepenth/llm-switch`](https://github.com/nepenth/llm-switch) (recommended) or systemd:**
+   - **Using [`llm-switch`](https://github.com/nepenth/llm-switch):** copy [`profiles/mistral5-flash-flare.conf`](profiles/mistral5-flash-flare.conf) into `/etc/llm-switch/profiles/` (replace `<EXPORT_TAG>` and configure `LLM_SWITCH_FLARE_TRUST_ARGS`), then validate and switch (or `adopt` an already-running unit with zero downtime):
+     ```bash
+     llm-switch validate mistral5-flash-flare
+     llm-switch switch mistral5-flash-flare    # pauses co-hosted voice; COHOSTED_SERVICES=0 leaves it stopped
+     llm-switch adopt mistral5-flash-flare     # record already-running unit without restarting
+     ```
+   - **Direct systemd:** use [`systemd/flare-rank1.service`](systemd/flare-rank1.service) (rank 1 first) and [`systemd/flare-cluster.service`](systemd/flare-cluster.service) (rank 0), after replacing `<EXPORT_TAG>` and `<APPROVAL_KEY>`.
 5. **Verify:**
    ```bash
    python3 benchmarks/check_think_off.py --base-url http://127.0.0.1:8000/v1 --model spark-llm
