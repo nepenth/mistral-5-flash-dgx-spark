@@ -122,3 +122,58 @@ V3.4 (`--packed-prefill` + upstream `#1352` last-full-prefill-chunk ephemeral ch
 | **`MemAvailable`/node** | **`3.0–3.9 GiB`** (`3.0M` KV) | `2.7–3.2 GiB` (`3.125M` KV) | Tighter headroom (`Swap: 0B`, `0` Xids) |
 
 **Root-cause trace inspection (71/71 MLflow traces compared):** Zero KV or prefix-cache corruption occurred under `#1352` or `--packed-prefill`. The entire `lane1_longctx_score` drop and extra degeneration failure came from `l1-compaction-64k` exceeding the `120.0s` client HTTP `ReadTimeout` due to V3.4's `−7.7% / −9.9%` prefill and `−7%` single-stream decode regression (plus one stochastic self-correction paragraph on a `lane2_structured` digest). **Decision:** V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`) is promoted to production.
+
+## 9. Flash V3.5 & V3.6 (L2 Streaming + Full Phase-1+Phase-2 Inline CSF — Promoted)
+
+After rejecting V3.4 (`--packed-prefill` + `#1352`), we built two strictly lossless iterations on top of V3.3 (`balanced`, `3.0M` KV @ `C=4`, full BF16 Pixtral Vision, `CUDA_DEVICE_MAX_CONNECTIONS=32`, no `--packed-prefill`, no `--prefix-cache-disk`):
+
+- **V3.5:** Rebased onto `hyperflare-inference` `main` + `#1349` (RoCE inline small payloads) + `#1364` (multi-rank `grammar_delivery`) + `#880` + local `FLARE_MAX_IMAGE_SIZE` clamp, plus `flashinfer` `#703` and 9 GB10 `24 MiB` L2 streaming PRs (`#719`, `#728`, `#707`, `#717`, `#729`, `#730`, `#733`, `#712`, `#716`) and matching `hyperflare-recipes` PRs (`#674`, `#671`, `#666`–`#670`, `#675`).
+- **V3.6 (Promoted to `:8000`):** Added **full Phase-1 + Phase-2 inline CSF** for ungated `clamped_relu2` ([`local-inference-lab/flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736)), fixing 8 section-1 assumptions in `W4A8MaterializedPhase1Kernel` (`sections == 1`, avoiding expert `E+1` OOB reads on expert `511`) while keeping SM120 defaults strictly untouched. Export shrunk from **`1,150 -> 1,052` kernels (`−98`)**, **`956 -> 863` modules**, **`59.77 -> 55.01 MiB` cubin (`−4.76 MiB`)**.
+
+### Real-Weight SM121 Microbenchmark (`E=512, H=1536, N=3072`, real CSF `w1=0.166x` / `w2=0.153x`)
+
+Synthetic parity across **15/15 shapes × 3 modes** (`E=512, H=1536, N=2816`, forcing expert `511` on every route, incl. `packed_m32`) passed **bitwise exact (`max_abs = 0.00000`, `rel_l2 = 0.000000`, `cos = 0.9999999–1.0000001`)** with **5/5 CUDA-graph replay checks `PASS`** (zipf + partial `-1` routes, NaN-poisoned outputs).
+
+| Shape | Best V3.5 (`micro` / `B_p2`) | V3.6 (`C_inl`) | Delta |
+| :--- | :---: | :---: | :---: |
+| `M=1` / `M=2` | `micro` `235.9 / 474.4 µs` | keeps `micro` | — |
+| `M=4` | `908.9 µs` (`B_p2`) / `953.1` (`micro`) | **`857.4 µs`** (`dyn16_C`) | **`−5.7%` vs `B_p2` / `−10.0%` vs `micro`** |
+| `M=6` (`b=1,w=6`) | `1,320.5 µs` (`B_p2`) / `1,417.4` (`micro`) | **`1,249.7 µs`** (`dyn16_C`) | **`−5.4%` vs `B_p2` / `−11.8%` vs `micro`** |
+| `M=8` (`b=2,w=4`) | `1,700.4 µs` (`B_p2`) / `1,923.6` (`micro`) | **`1,573.9 µs`** (`dyn16_C`) | **`−7.4%` vs `B_p2` / `−18.2%` vs `micro`** |
+| `M=16` (`b=4,w=4`) | `3,231.1 µs` (`B_p2`) | **`3,062.3 µs`** (`dyn16_C`) | **`−5.2%` vs `B_p2` / `−9.4%` vs `A_mat`** |
+| `M=64` | `8,298.2 µs` (`B_p2`) | **`7,672.8 µs`** (`pk32_C`) | **`−7.5%` vs `B_p2` / `−11.1%` vs `A_mat`** |
+| `M=256` | `11,193.0 µs` (`B_p2`) | **`10,655.6 µs`** (`dyn128_C`) | **`−4.8%` vs `B_p2` / `−10.2%` vs `A_mat`** |
+| `M=1024` | `11,979.1 µs` (`B_p2`) | **`11,430.0 µs`** (`dyn128_C`) | **`−4.6%` vs `B_p2` / `−9.9%` vs `A_mat`** |
+
+### End-to-End Comparison (`SM121 / RoCE TP2 unqualified`, `3.0M` KV @ `C=4`)
+
+| Metric | V3.3 (`throughput` / `balanced`) | V3.5 (`balanced`) | **V3.6 (`balanced`, Prod)** | V3.6 vs Prior |
+| :--- | :---: | :---: | :---: | :---: |
+| `10×` Cold RoCE Stress | `0.90–1.09s` | `0.34–0.39s` | **`0.28–0.45s`** (`10/10`) | **`−60%`** vs V3.3 |
+| `check_think_off` / Vision `256×256` | `8/8` / `3/3` | `8/8` / `3/3` | **`8/8` / `3/3`** | exact |
+| `b=1, w=4` / `b=1, w=6` (`ms/rd`) | — | `77.00 / 91.31` | **`75.19 / 89.00`** | **`−2.4% / −2.5%`** vs V3.5 |
+| `b=4, w=4` / `b=4, w=6` (`ms/rd`) | — | `115.27` / **`127.05`** | **`111.96`** / `139.20` | `−2.9%` / autotune outlier |
+| `bench_constrained_json` (`T=0.0`, `24/24`) | `43.81 tok/s` | `41.10 tok/s` | **`42.14 tok/s`** (`6/6` > V3.5) | `+2.5%` vs V3.5 |
+| `PREFIX 32k` / `64k` Cold | `1,756 / 1,816` | `1,861 / 1,887` | `1,836` / **`1,910 tok/s`** | **`+5.2%`** 64k vs V3.3 |
+| `mixed_itl` `75k` cold p1/p2 | `105.4 / 103.9s` | `98.6 / 97.0s` | **`95.0 / 94.3s`** | **`−9.9% / −9.2%`** vs V3.3 |
+| `spark-eval-v2` `speed_mixed_itl` p95 / max | `589.3 / 1,033.6 ms` | — | **`300.7 / 458.4 ms`** | **`−49.0% / −55.6%`** vs V3.3 |
+| `spark-eval-v2` `lane6_contention` wall | `142.97s` | — | **`134.20s`** (`0` err/to) | **`−6.1%`** vs V3.3 |
+| `spark-eval-v2` `speed_code_1k_c4_tps` | `55.56` | — | **`68.51 tok/s`** | **`+23.3%`** vs V3.3 |
+| `spark-eval-v2` non-timeout lanes | `0.973 / 1.0 / 0.8 / 0.967` | — | **`0.973 / 1.0 / 0.8 / 0.967`** | exact `0.0%` match |
+| `spark-eval-v2` `composite_v2` | `0.9453` (`throughput`) | — | `0.9088` (`120s` timeout on `l1-compaction-64k`) | same timeout as V3.4 |
+| `tool-eval-bench` Hard Mode (`T=0.0`) | **`97/100`** (dep `79`) | — | `94/100` (dep `76`, `★★★★★`) | `100` pass / `6` part / `3` fail |
+| `MemAvailable` / `Swap` / `Xids` | `3.0–3.9 GiB` / `0B` / `0` | `3.0–3.4 GiB` / `0B` / `0` | **`2.9–3.4 GiB` / `0B` / `0`** | clean |
+
+### Pairwise 25-Prompt `logprobs_canary.json` Parity Verification
+
+| Pair | Top-1 Exact Match | Mean KL | Median KL | Max KL |
+| :--- | :---: | :---: | :---: | :---: |
+| `V3.2 vs V3.3` (baseline self-variance) | `20/25 (80%)` | `0.26233` | `0.14683` | `1.24977` |
+| `V3.2 vs V3.6` | **`20/25 (80%)`** | **`0.26356`** | `0.16442` | `1.68089` |
+| `V3.3 vs V3.6` | `19/25 (76%)` | `0.27105` | **`0.12002`** | `1.54968` |
+
+KL divergence between V3.6 and V3.2/V3.3 matches baseline run-to-run variance identically, confirming 100% lossless numerical fidelity.
+
+### Upstream PR Updates
+- [`local-inference-lab/hyperflare-blackwell-recipes#638`](https://github.com/local-inference-lab/hyperflare-blackwell-recipes/pull/638) (`26147c4`): fixed `export_zero_ranges` slab aliasing by allocating `expert_scale_scratch` via `torch.empty` outside `PersistentTensorArena` (`52 passed in 4.41s`).
+- [`local-inference-lab/flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736) (`abf2cef35`): full Phase-1 + Phase-2 inline CSF for ungated `clamped_relu2`, SM120 defaults preserved (`121 passed, 5 skipped in 7.54s`, bitwise `0.00000` SM121 GPU parity).

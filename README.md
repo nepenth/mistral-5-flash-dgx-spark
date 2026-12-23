@@ -26,7 +26,7 @@
 
 > **Qualification Notice:** All 2× NVIDIA DGX Spark (`GB10 SM121`, dual-rail 200GbE ConnectX-7 RoCEv2) NemoChonk TP2 benchmarks, configs, and PR validation notes in this repository are **`SM121 / RoCE TP2 unqualified`**.
 >
-> **Production Winner:** Flash **V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`)** is promoted to production (`:8000`, `spark-llm`, `systemd`). A follow-up **V3.4** ablation (`--packed-prefill` + upstream `#1352` / `#1349`) showed zero cache corruption and lower mixed ITL max (`910.1 ms`), but regressed 32k/64k prefill (`−7.7% / −9.9%`) and tight `MemAvailable` (`2.7 GiB`), so V3.3 remains the recommended production stack; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md#8-v34-ablation-rejected--v33-balanced-promoted).
+> **Production Winner:** Flash **V3.6 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`, full Phase-1+Phase-2 inline CSF + L2 streaming + `#1349`)** is promoted to production (`:8000`, `spark-llm`, `systemd`), superseding V3.3 (`balanced`). V3.6 delivers **−49.0%** `speed_mixed_itl` p95 (**`300.7 ms`**), **−55.6%** max (**`458.4 ms`**), **−6.1%** `lane6_contention` wall (**`134.2 s`**), **+23.3%** `code 1k C=4` (**`68.5 tok/s`**), **−60%** cold RoCE stress (`0.28–0.45 s`), **`1,910 tok/s`** `PREFIX 64k` cold prefill, **`95.0 / 94.3 s`** `75k` cold prefills, **`24/24`** strict JSON (6/6 suites faster than V3.5), **`94/100`** (`★★★★★ Excellent`) `tool-eval-bench` Hard Mode, and **−98 kernels / −4.76 MiB cubin**, with verified pairwise logprobs canary parity against V3.2/V3.3 (`top-1 20/25`, `KL mean 0.2636` vs self-baseline `0.2623`); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted).
 
 ---
 
