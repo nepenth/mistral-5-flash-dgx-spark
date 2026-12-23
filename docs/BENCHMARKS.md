@@ -2,7 +2,7 @@
 
 All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`GB10 SM121`, `123 GiB` unified LPDDR5X/node, dual-rail 200GbE ConnectX-7 RoCEv2) cluster running `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300` (rev `ad015955e04c32b54ed38f74f515667fb73bdd0e`) with full BF16 Pixtral Vision.
 
-> *V3.4 (`--packed-prefill` + upstream `#1352` / `#1349`) is exporting and will be appended here once verified.*
+> **Production Winner:** Flash **V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`)** is promoted to production (`:8000`, `spark-llm`). See [Section 8](#8-v34-ablation-rejected--v33-balanced-promoted) for the V3.4 ablation root-cause analysis.
 
 ## 1. Engineering Evolution (V3.1 → V3.2 → V3.3)
 
@@ -103,3 +103,22 @@ All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`G
 | `M=256` (`t=16`) | `10,861.3` | **`10,366.7`** | **`−4.6%`** | `0.9999142` (vs self `0.9999151`) |
 | `M=1024` (`t=128`) | `11,642.5` | **`10,927.8`** | **`−6.1%`** | `0.9999996` (vs self `0.9999995`) |
 | `M=4096` (`t=128`) | `13,804.3` | **`13,106.9`** | **`−5.1%`** | `0.9999996` (vs self `0.9999995`) |
+
+## 8. V3.4 Ablation (Rejected — V3.3 `balanced` Promoted)
+
+V3.4 (`--packed-prefill` + upstream `#1352` last-full-prefill-chunk ephemeral checkpoint + `#1349` RoCE final-hop inline small payloads, `48` CUDA graphs, `1,153` kernels, `98,846.49 MiB` retained rank 0, `3.125M` KV @ `C=4`, `--scheduler-policy balanced`) was evaluated end-to-end against V3.3:
+
+| Metric (`SM121 / RoCE TP2 unqualified`) | V3.3 (`throughput` / `balanced`) | V3.4 (`balanced`) | Outcome |
+| :--- | :---: | :---: | :--- |
+| **`spark-eval-v2` `composite_v2`** | **`0.9453`** (`throughput`) | `0.8831` | **`−0.0622`** (client timeout, see below) |
+| **`lane1_longctx_score`** | **`0.9867`** | `0.8333` | `l1-compaction-64k` hit 120s `ReadTimeout` (`120.103s` vs `96.874s`) |
+| **`semantic_judge_v2`** | **`0.9571`** | `0.8286` | Timeout + 1 stochastic digest self-correction |
+| **`speed_prefill_32k` / `64k`** | **`2,143.0 / 2,149.3 tok/s`** | `1,978.6 / 1,937.1 tok/s` | **`−7.7% / −9.9%`** |
+| **`speed_json_c1_tps`** | **`62.60`** | `58.22` | `−7.0%` |
+| **`bench_constrained_json` (`T=0.0`)** | **`43.81 tok/s`** (`24/24`) | `40.63 tok/s` (`24/24`) | `−7.3%` |
+| **`PREFIX 32k` / `64k` Cold** | `1,756` / **`1,816 tok/s`** | `1,732` / `1,784 tok/s` | `−1.4% / −1.8%` |
+| **`mixed_itl` p95 / p99 / max (75k × 2)** | `669.8 / 682.5 / 1,067.6 ms` | **`655.0`** / `724.0` / **`910.1 ms`** | **`−14.8%` max** (`75` mixed + `77` prefill) |
+| **`speed_mixed_itl` p95 / p99 / max** | `589.28 / 598.29 / 1,033.55 ms` | **`355.04 / 520.53 / 688.48 ms`** | Improved (vs V3.3 `throughput`) |
+| **`MemAvailable`/node** | **`3.0–3.9 GiB`** (`3.0M` KV) | `2.7–3.2 GiB` (`3.125M` KV) | Tighter headroom (`Swap: 0B`, `0` Xids) |
+
+**Root-cause trace inspection (71/71 MLflow traces compared):** Zero KV or prefix-cache corruption occurred under `#1352` or `--packed-prefill`. The entire `lane1_longctx_score` drop and extra degeneration failure came from `l1-compaction-64k` exceeding the `120.0s` client HTTP `ReadTimeout` due to V3.4's `−7.7% / −9.9%` prefill and `−7%` single-stream decode regression (plus one stochastic self-correction paragraph on a `lane2_structured` digest). **Decision:** V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`) is promoted to production.

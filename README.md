@@ -26,7 +26,7 @@
 
 > **Qualification Notice:** All 2× NVIDIA DGX Spark (`GB10 SM121`, dual-rail 200GbE ConnectX-7 RoCEv2) NemoChonk TP2 benchmarks, configs, and PR validation notes in this repository are **`SM121 / RoCE TP2 unqualified`**.
 >
-> *Status note:* V3.3 (`--scheduler-policy balanced`) is the current verified champion below; V3.4 (`--packed-prefill` + upstream `#1352` / `#1349`) is currently exporting and will update this README upon completion.
+> **Production Winner:** Flash **V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`)** is promoted to production (`:8000`, `spark-llm`, `systemd`). A follow-up **V3.4** ablation (`--packed-prefill` + upstream `#1352` / `#1349`) showed zero cache corruption and lower mixed ITL max (`910.1 ms`), but regressed 32k/64k prefill (`−7.7% / −9.9%`) and tight `MemAvailable` (`2.7 GiB`), so V3.3 remains the recommended production stack; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md#8-v34-ablation-rejected--v33-balanced-promoted).
 
 ---
 
@@ -117,8 +117,8 @@ Full reproducible build and patching steps live in [docs/BUILD.md](docs/BUILD.md
 | PR | Status | Summary |
 | :--- | :---: | :--- |
 | [`local-inference-lab/flashinfer#699`](https://github.com/local-inference-lab/flashinfer/pull/699) | **`Ready To Merge`** | 128-aligned ungated `clamped_relu2` MXFP4 W4A8 CSF scale compression |
-| [`local-inference-lab/flashinfer#703`](https://github.com/local-inference-lab/flashinfer/pull/703) | Open (stacked on `#699`) | `csf_inline_phase2=True` for ungated `clamped_relu2` (`-1.8%` to `-6.1%` SM121 MoE) |
+| [`local-inference-lab/flashinfer#703`](https://github.com/local-inference-lab/flashinfer/pull/703) | Open (`65921d44`, stacked on `#699`) | `csf_inline_phase2=True` for ungated `clamped_relu2` (SM121-only, GPU+CUDA-graph parity verified, `-1.8%` to `-6.1%` MoE) |
 | [`local-inference-lab/hyperflare-recipes#620`](https://github.com/local-inference-lab/hyperflare-recipes/pull/620) | **`Ready To Merge`** | Dead-neuron width-pruned MXFP4 and pre-quantized MXFP8 checkpoint support |
-| [`local-inference-lab/hyperflare-recipes#638`](https://github.com/local-inference-lab/hyperflare-recipes/pull/638) | Ready for review | Wire `--expert-scale-compression csf` (`-4.61 GiB/rank`) & disable integrated prefill overlap |
+| [`local-inference-lab/hyperflare-recipes#638`](https://github.com/local-inference-lab/hyperflare-recipes/pull/638) | Open (`4113d29`, Round-2 review) | Wire `--expert-scale-compression csf` (`ExpertScaleCompressionParameters` + `scale_compressed_device_bytes`, `-4.61 GiB/rank`) |
 | [`local-inference-lab/hyperflare-recipes#619`](https://github.com/local-inference-lab/hyperflare-recipes/pull/619) | Open (updated w/ `#610` + `--packed-prefill`) | TP>1 column-sharded `tok_embeddings.weight` via `PreparedShardedEmbedding` |
 | [`NVIDIA/hyperflare-inference#880`](https://github.com/NVIDIA/hyperflare-inference/pull/880) | **`Ready To Merge`** | Symmetric Chat thinking shorthand normalization & `default_value="none"` preservation |

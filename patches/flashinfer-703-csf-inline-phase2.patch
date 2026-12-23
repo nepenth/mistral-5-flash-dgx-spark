@@ -1,5 +1,20 @@
+diff --git a/docs/csf-scale-blocks.md b/docs/csf-scale-blocks.md
+index 0e992d136..86c7c63f3 100644
+--- a/docs/csf-scale-blocks.md
++++ b/docs/csf-scale-blocks.md
+@@ -78,7 +78,9 @@ base and writes the slab encoding with exact exceptions; the result then
+ follows the slab path above. The prepared experts keep only the compressed
+ scales and the shared scratch. Gated MXFP4 A8/A16, gated NVFP4 A4/A16,
+ ungated ReLU2 NVFP4 A4, and 128-aligned ungated ReLU2/`clamped_relu2` MXFP4 A8
+-experts (expanded via caller-owned `scale_scratch`, `csf_inline_scales=False`)
++experts (`clamped_relu2` supports asymmetric Phase-2 inline CSF
++`csf_inline_phase2=True` on SM121 at `M >= 24`, keeping Phase 1 on materialized
++scales; `relu2` A8 uses `csf_inline_scales=False`)
+ are supported. Encoding sizes its exception stream with one host
+ synchronization, so it runs during loading, never during graph capture.
+ 
 diff --git a/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py b/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
-index 9d392e4f..a7f80b62 100644
+index 9d392e4f1..a7f80b62c 100644
 --- a/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
 +++ b/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
 @@ -2927,11 +2927,13 @@ class MoEDynamicKernelBackend:
@@ -19,10 +34,10 @@ index 9d392e4f..a7f80b62 100644
              self.csf_down_reader = CsfInlineReader(
                  (h, n // 32, 1, 9, h, n // 32, e, 8, 1, destination, 1)
 diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
-index 43b371ac..edc01568 100644
+index 43b371aca..14c1137b4 100644
 --- a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
 +++ b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
-@@ -288,6 +288,12 @@ def prepare_csf_block_weights(
+@@ -288,6 +288,14 @@ def prepare_csf_block_weights(
          nvfp4
          or mode is ActivationMode.A16
          or is_gated_moe_activation(plan.activation.nonlinearity)
@@ -31,12 +46,14 @@ index 43b371ac..edc01568 100644
 +            and mode is ActivationMode.A8
 +            and plan.activation.nonlinearity == "clamped_relu2"
 +            and n % 128 == 0
++            and outputs[0].is_cuda
++            and torch.cuda.get_device_capability(outputs[0].device) == (12, 1)
 +        )
      )
      impl_plan = replace(prepared._impl.plan, csf_inline_scales=allow_inline)
      return replace(
 diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_impl.py b/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
-index 3a76b8dc..d3ec8c7d 100644
+index 3a76b8dc1..8c84c3174 100644
 --- a/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
 +++ b/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
 @@ -3804,7 +3804,7 @@ def _w4a8_asym_csf_phase2_core_eligible(
@@ -48,8 +65,21 @@ index 3a76b8dc..d3ec8c7d 100644
          or tile_m is None
          or int(tile_m) not in {16, 32, 64, 128}
      ):
+@@ -4992,7 +4992,11 @@ def _heuristic_moe_decode_config(
+         and query.output_layout == "token"
+         and (
+             query.num_tokens < 4096
+-            or (capability == (12, 0) and query.csf_inline_scales)
++            or (
++                capability == (12, 0)
++                and query.csf_inline_scales
++                and query.activation != CLAMPED_RELU2
++            )
+         )
+         and _dynamic_external_route_plan_supported(
+             quant_mode=query.quant_mode,
 diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py b/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
-index 5cdf7eed..b307e610 100644
+index 5cdf7eed9..4fccd7e3a 100644
 --- a/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
 +++ b/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
 @@ -2217,10 +2217,15 @@ def _csf_default_config(query, config, device):
@@ -69,7 +99,15 @@ index 5cdf7eed..b307e610 100644
              and _csf_inline_phase2_eligible(query, result)
          ):
              result = replace(result, csf_inline_phase2=True)
-@@ -2413,7 +2418,7 @@ def _sm121_w4a8_mx_default_config(
+@@ -2310,6 +2315,7 @@ def _csf_default_config(query, config, device):
+     if (
+         not result.csf_inline_scales
+         and query.quant_mode == "w4a8_mx"
++        and query.activation != CLAMPED_RELU2
+         and query.num_tokens >= _MOE_W4A8_PREFILL_CSF_INLINE_MIN_TOKENS
+         and _csf_inline_phase2_eligible(query, result)
+     ):
+@@ -2413,7 +2419,7 @@ def _sm121_w4a8_mx_default_config(
          or device.compute_capability != (12, 1)
          or query.quant_mode != "w4a8_mx"
          or query.source_format != "fp4_e8m0_k32"
@@ -78,11 +116,28 @@ index 5cdf7eed..b307e610 100644
          or query.activation not in {"silu", "situ", CLAMPED_RELU2}
          or query.io_dtype != "bfloat16"
          or query.output_layout != "token"
+diff --git a/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py b/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
+index 28ca2c767..b958294fe 100644
+--- a/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
++++ b/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
+@@ -301,9 +301,9 @@ def test_sm121_h768_gated_activations_remain_unchanged(activation: str) -> None:
+ @pytest.mark.parametrize(
+     ("kwargs", "want_tile_m"),
+     [
+-        # Inline CSF excluded on both _impl.py (M=2048 -> M64) and _tuning.py (M=1024 -> M32).
+-        (dict(csf_inline_scales=True, num_tokens=1024), 32),
+-        (dict(csf_inline_scales=True, num_tokens=2048), 64),
++        # On SM121, 128-aligned clamped_relu2 with CSF scales promotes to M128 at num_tokens >= 1024 (Phase-2 inline CSF).
++        (dict(csf_inline_scales=True, num_tokens=1024), 128),
++        (dict(csf_inline_scales=True, num_tokens=2048), 128),
+         # Hidden size below 768 excluded on both paths.
+         (dict(hidden_size=512, num_tokens=1024), 32),
+         (dict(hidden_size=512, num_tokens=2048), 64),
 diff --git a/tests/experimental/b12x/test_moe_clamped_relu2.py b/tests/experimental/b12x/test_moe_clamped_relu2.py
-index dad8f287..0e8e5efd 100644
+index dad8f2878..519cd2d0f 100644
 --- a/tests/experimental/b12x/test_moe_clamped_relu2.py
 +++ b/tests/experimental/b12x/test_moe_clamped_relu2.py
-@@ -2336,3 +2336,97 @@ def test_cpu_dynamic_packed_input_shapes_ungated_n64():
+@@ -2336,3 +2336,279 @@ def test_cpu_dynamic_packed_input_shapes_ungated_n64():
      )
      assert gated_packed[1] == token_capacity
      assert gated_scale[0] == token_capacity
@@ -127,6 +182,7 @@ index dad8f287..0e8e5efd 100644
 +        intermediate_size=2848,  # not divisible by 64
 +    )
 +
++    sm120 = SimpleNamespace(compute_capability=(12, 0), sm_count=188)
 +    sm121 = SimpleNamespace(compute_capability=(12, 1))
 +    base_cfg = MoeDecodeConfig(
 +        backend="dynamic",
@@ -173,6 +229,13 @@ index dad8f287..0e8e5efd 100644
 +    assert _csf_default_config(_make_query(24), base_cfg, sm121).csf_inline_phase2
 +    assert _csf_default_config(_make_query(1024), base_cfg, sm121).csf_inline_phase2
 +
++    # SM120 non-compact clamped_relu2 defaults stay on csf_inline_phase2=False
++    # so wide-prefill autotune pruning never locks out False.
++    for sm120_tokens in (1024, 3072, 4096):
++        sm120_cfg = _csf_default_config(_make_query(sm120_tokens), base_cfg, sm120)
++        assert not sm120_cfg.csf_inline_scales
++        assert not sm120_cfg.csf_inline_phase2
++
 +    # Confirm ungated MoEDynamicKernelBackend computes sections = 1 rather than hardcoded 2.
 +    kernel_src = (
 +        Path(__file__).resolve().parents[3]
@@ -180,3 +243,177 @@ index dad8f287..0e8e5efd 100644
 +    ).read_text(encoding="utf-8")
 +    assert "sections = 2 if self.is_gated else 1" in kernel_src
 +    assert "n = w1_rows // 2 if self.is_gated else w1_rows" in kernel_src
++
++
++@pytest.mark.parametrize(
++    ("num_tokens", "tile_m"),
++    [
++        (24, 16),
++        (1024, 128),
++    ],
++)
++@pytest.mark.skipif(
++    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 1),
++    reason="SM121-only clamped_relu2 Phase-2 inline CSF parity test",
++)
++def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
++    num_tokens: int,
++    tile_m: int,
++):
++    """Compare clamped_relu2 CSF csf_inline_phase2=True vs False + CUDA-graph replay on SM121."""
++    device = require_b12x()
++    e, k, n, top_k = 32, 1536, 1024, 4
++    torch.manual_seed(703 + num_tokens + tile_m)
++    w1_fp4 = torch.randint(0, 256, (e, n, k // 2), dtype=torch.uint8, device=device)
++    w1_sf = torch.randint(115, 123, (e, n, k // 32), dtype=torch.uint8, device=device)
++    w2_fp4 = torch.randint(0, 256, (e, k, n // 2), dtype=torch.uint8, device=device)
++    w2_sf = torch.randint(115, 123, (e, k, n // 32), dtype=torch.uint8, device=device)
++    ones = torch.ones(e, dtype=torch.float32, device=device)
++    scale_scratch = (torch.empty_like(w1_sf), torch.empty_like(w2_sf))
++
++    weight_plan = fm.plan_weights(
++        source=fm.PackedSource(format=fm.PackedSourceFormat.MXFP4_E8M0_K32),
++        activation=fm.ActivationSpec(
++            mode=fm.ActivationMode.A8,
++            nonlinearity=CLAMPED_RELU2,
++            io_dtype=torch.bfloat16,
++            relu2_clamp_scale=_NEMOCHONK_CLAMP_SCALE,
++        ),
++        geometry=fm.MoEGeometry(num_experts=e, hidden_size=k, intermediate_size=n),
++        constraints=fm.WeightPlanConstraints(scale_compression="csf"),
++    )
++    experts = fm.prepare_weights(
++        plan=weight_plan,
++        weights=fm.PackedWeights(
++            w13=w1_fp4.clone(),
++            w13_block_scales=w1_sf.clone(),
++            w13_global_scales=ones.clone(),
++            w2=w2_fp4.clone(),
++            w2_block_scales=w2_sf.clone(),
++            w2_global_scales=ones.clone(),
++        ),
++        scale_scratch=scale_scratch,
++    )
++
++    x = torch.randn(num_tokens, k, dtype=torch.bfloat16, device=device)
++    logits = torch.randn(num_tokens, e, dtype=torch.float32, device=device)
++    vals, topk_ids = torch.topk(logits, top_k, dim=-1)
++    topk_weights = torch.softmax(vals, dim=-1).float() * _NEMOCHONK_ROUTED_SCALE
++    topk_ids = topk_ids.to(torch.int32)
++
++    def _run_mode(phase2: bool):
++        out = torch.empty(num_tokens, k, dtype=torch.bfloat16, device=device)
++        cfg = fm.MoeDecodeConfig(
++            backend="dynamic",
++            route_planner="internal",
++            max_active_clusters=None,
++            dynamic_tile_m=tile_m,
++            dynamic_route_mode="grouped",
++            csf_inline_scales=False,
++            csf_inline_phase2=phase2,
++        )
++        plan = fm.plan_execution(
++            experts=experts,
++            capacity=fm.ExecutionCapacity(max_tokens=num_tokens, top_k=top_k),
++            routing=fm.RoutingSpec(deterministic_output=False),
++            override=cfg,
++        )
++
++        def primer(state):
++            sc = tuple(
++                torch.empty(spec.shape, dtype=spec.dtype, device=spec.device)
++                for spec in state.scratch.scratch_specs()
++            )
++            bd = state.bind(
++                a=x,
++                experts=experts,
++                topk_ids=topk_ids,
++                topk_weights=topk_weights,
++                output=out,
++                scratch=sc,
++                input_scales_static=True,
++            )
++            return PreparedCall(run=lambda: state.run(bd), owners=(sc, bd))
++
++        with PreparationSession(
++            device=device, autotune=False, compile_workers=0
++        ) as session:
++            session.prepare(
++                (
++                    plan.request(
++                        name=f"csf-p2-m{num_tokens}-tm{tile_m}-p2{int(phase2)}",
++                        prepare_call=primer,
++                    ),
++                )
++            )
++            scratch = tuple(
++                torch.empty(spec.shape, dtype=spec.dtype, device=device)
++                for spec in plan.scratch_specs()
++            )
++            session.freeze()
++            binding = fm.bind(
++                plan,
++                a=x,
++                topk_ids=topk_ids,
++                topk_weights=topk_weights,
++                output=out,
++                scratch=scratch,
++                input_scales_static=True,
++            )
++            assert binding.implementation == "dynamic"
++            assert binding.execution_plan.decode_config.csf_inline_phase2 is phase2
++            fm.run(binding=binding)
++            torch.cuda.synchronize()
++            eager = out.clone()
++            if not phase2:
++                return eager
++
++            alloc_before = torch.cuda.memory_allocated(device)
++            graph = torch.cuda.CUDAGraph()
++            with torch.cuda.graph(graph):
++                fm.run(binding=binding)
++            torch.cuda.synchronize()
++            assert torch.cuda.memory_allocated(device) == alloc_before
++
++            out.zero_()
++            graph.replay()
++            torch.cuda.synchronize()
++            assert torch.cuda.memory_allocated(device) == alloc_before
++            replayed_first = out.clone()
++
++            x_saved = x.clone()
++            ids_saved = topk_ids.clone()
++            w_saved = topk_weights.clone()
++            x.copy_(torch.randn_like(x))
++            new_logits = torch.randn(num_tokens, e, dtype=torch.float32, device=device)
++            new_vals, new_ids = torch.topk(new_logits, top_k, dim=-1)
++            topk_ids.copy_(new_ids.to(torch.int32))
++            topk_weights.copy_(
++                torch.softmax(new_vals, dim=-1).float() * _NEMOCHONK_ROUTED_SCALE
++            )
++            out.zero_()
++            graph.replay()
++            torch.cuda.synchronize()
++            replayed_second = out.clone()
++            fm.run(binding=binding)
++            torch.cuda.synchronize()
++            eager_second = out.clone()
++            x.copy_(x_saved)
++            topk_ids.copy_(ids_saved)
++            topk_weights.copy_(w_saved)
++            return eager, replayed_first, replayed_second, eager_second
++
++    ref = _run_mode(False)
++    cand, rep1, rep2, eager2 = _run_mode(True)
++
++    assert torch.isfinite(ref).all() and torch.isfinite(cand).all()
++    assert ref.abs().max().item() > 0
++    diff = (cand.float() - ref.float()).abs()
++    max_abs = diff.max().item()
++    rel_l2 = (diff.norm() / ref.float().norm().clamp_min(1e-12)).item()
++    cmp_ref = compare_to_reference(cand, ref)
++    print(f"SM121 M={num_tokens} T={tile_m}: max_abs={max_abs:.6f} rel_l2={rel_l2:.6f} cos={cmp_ref.cos:.6f}")
++    assert max_abs == 0.0 or (rel_l2 <= 1e-2 and cmp_ref.cos >= 0.9999)
++    assert compare_to_reference(rep1, cand).cos >= 0.9999
++    assert compare_to_reference(rep2, eager2).cos >= 0.9999
++    assert compare_to_reference(rep2, cand).cos < 0.5

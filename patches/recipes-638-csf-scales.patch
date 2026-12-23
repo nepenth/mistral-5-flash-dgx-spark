@@ -1,5 +1,5 @@
 diff --git a/hyperflare_recipes/recipes/mistral5/bootstrap.py b/hyperflare_recipes/recipes/mistral5/bootstrap.py
-index 336537e..876fa8a 100644
+index 336537e..72587e8 100644
 --- a/hyperflare_recipes/recipes/mistral5/bootstrap.py
 +++ b/hyperflare_recipes/recipes/mistral5/bootstrap.py
 @@ -517,6 +517,10 @@ class PreparationConfig(BasePreparationConfig):
@@ -48,20 +48,7 @@ index 336537e..876fa8a 100644
                  steering_sidecar=config.steering_sidecar,
                  tiered_packer=tiered.packer,
                  host_allocator=host_weight_allocator,
-@@ -3495,7 +3513,11 @@ def _prepare_rank_body(
-         # Construct one shared backbone decoder per prefill capacity, reused by both MTP and non-MTP modes.
-         # On TP1 prefill there are no collectives to hide and both MoE and the mixer saturate SMs;
-         # running serially avoids L2/CTA contention and skips a dedicated prefill moe_workspace.
--        prefill_stream_overlap = config.stream_overlap and shard.world_size > 1
-+        # On tight unified-memory integrated GPUs, disable prefill stream overlap so the
-+        # prefill MoE workspace does not inflate workspaces.moe to ~269 MiB/rank.
-+        prefill_stream_overlap = (
-+            config.stream_overlap and shard.world_size > 1 and not _is_integrated_cuda(device)
-+        )
-         all_prefill_token_caps = (
-             *config.prefill_capacities,
-             *(packed for _, _, packed in config.packed_prefill_shapes),
-@@ -4180,6 +4202,7 @@ def _prepare_rank_body(
+@@ -4180,6 +4198,7 @@ def _prepare_rank_body(
          *([workspaces.moe.tensor] if workspaces.moe is not workspaces.main else ()),
          *([vision_state.arena] if vision_state is not None else ()),
          *zero_scratch_tensors,
@@ -70,53 +57,60 @@ index 336537e..876fa8a 100644
      if spec_ctx is not None:
          zero_tensors.append(spec_ctx.shared_conv_snapshot)
 diff --git a/hyperflare_recipes/recipes/mistral5/recipe.py b/hyperflare_recipes/recipes/mistral5/recipe.py
-index e8a8e69..6ba232d 100644
+index e8a8e69..a663b79 100644
 --- a/hyperflare_recipes/recipes/mistral5/recipe.py
 +++ b/hyperflare_recipes/recipes/mistral5/recipe.py
-@@ -567,6 +567,34 @@ class _Mistral5MixedPrefillParameters(MixedPrefillParameters):
-         return tuple(result)
- 
- 
-+@dataclass(frozen=True)
-+class Mistral5ExpertScaleCompressionParameters(ParameterGroup):
-+    """Optional lossless CSF compression for Mistral 5 MXFP4 routed-expert block scales."""
-+
-+    default_group: ClassVar[str | None] = "capacity and compression"
-+
-+    encoding: str | None = param(
-+        None,
-+        flag="--expert-scale-compression",
-+        metavar="MODE",
-+        choices=("csf", "native"),
-+        const="csf",
-+        native_value="native",
-+        manifest_key="expert_scale_compression",
-+        dict_key="expert_scale_compression",
-+        scope=ParameterScope.TARGET_WEIGHT,
-+        default_label="native",
-+        help="losslessly compress MXFP4 routed-expert UE8M0 block scales via csf_32x2_v1 "
-+        "(expands active experts into one shared scratch pair; incompatible with --enable-offload)",
-+        status_label=lambda v: f"expert scales {v or 'native'}",
-+    )
-+
-+    def validate(self, context: ParameterContext) -> None:
-+        super().validate(context)
-+        if self.encoding is not None and self.encoding != "csf":
-+            raise UsageError(f"--expert-scale-compression must be 'csf' or 'native', got {self.encoding!r}")
-+
-+
- @dataclass(frozen=True)
- class Mistral5Parameters(RecipeParameters):
-     """Preparation parameters for Mistral 5."""
-@@ -584,6 +612,7 @@ class Mistral5Parameters(RecipeParameters):
+@@ -33,6 +33,7 @@ from ignition.preparation.bootstrap import common_preparation_kwargs
+ from hyperflare_recipes.parameters import (
+     ContextParallelParameters,
+     DraftQuantizationParameters,
++    ExpertScaleCompressionParameters,
+     NativeDenseActivationsParameters,
+     PackedPrefillParameters,
+     StreamOverlapParameters,
+@@ -75,6 +76,8 @@ _NANO_SERVED_NAME = "NemoChonk-Nano-95B-A7B-Preview"
+ _NANO_STORED_BYTES = 63_283_851_710
+ # Sharded text backbone + MTP bytes; per-rank Pixtral vision weights (replicated front-end/adapter plus TP-sharded 30-layer tower) are tracked via RankCosts.vision_bytes.
+ _NANO_DEVICE_BYTES = 59_944_620_478
++# Conservative 29% lossless CSF savings across 29 * 512 MXFP4 routed-expert block scales (2,919,235,584 B raw).
++_NANO_CSF_DEVICE_BYTES = _NANO_DEVICE_BYTES - 846_578_319
+ _NANO_DRAFT_BYTES = 1_878_470_656
+ # 28 backbone MoE layers + 1 cold MTP MoE layer x 512 MXFP4 experts (d_lat=768, d_ff=4096).
+ _NANO_BACKBONE_OFFLOADED_EXPERT_BYTES = 47_915_728_896
+@@ -99,6 +102,8 @@ _FLASH_SERVED_NAME = "NemoChonk-Flash-422B-A24B-Preview"
+ _FLASH_STORED_BYTES = 258_257_436_246
+ # Text backbone + MTP bytes; per-rank Pixtral vision weights (replicated front-end/adapter plus TP-sharded 30-layer tower) are tracked via RankCosts.vision_bytes.
+ _FLASH_DEVICE_BYTES = 254_863_154_774
++# Conservative 29% lossless CSF savings across 37 * 512 MXFP4 routed-expert block scales (13,035,896,832 B raw).
++_FLASH_CSF_DEVICE_BYTES = _FLASH_DEVICE_BYTES - 3_780_410_081
+ _FLASH_DRAFT_BYTES = 6_521_661_952
+ # 36 backbone MoE layers + 1 cold MTP MoE layer x 512 MXFP4 experts (d_lat=1536, d_ff=7168).
+ _FLASH_BACKBONE_OFFLOADED_EXPERT_BYTES = 215_620_780_032
+@@ -221,6 +226,7 @@ def _nano_checkpoint(alias: str) -> Checkpoint:
+         stored_bytes=_NANO_STORED_BYTES,
+         device_bytes=_NANO_DEVICE_BYTES,
+         draft_bytes=_NANO_DRAFT_BYTES,
++        scale_compressed_device_bytes={"csf": _NANO_CSF_DEVICE_BYTES},
+         ranks=_NANO_RANKS,
+         plain_ranks=_NANO_PLAIN_RANKS,
+         served_model_name=_NANO_SERVED_NAME,
+@@ -236,6 +242,7 @@ def _flash_checkpoint(alias: str) -> Checkpoint:
+         stored_bytes=_FLASH_STORED_BYTES,
+         device_bytes=_FLASH_DEVICE_BYTES,
+         draft_bytes=_FLASH_DRAFT_BYTES,
++        scale_compressed_device_bytes={"csf": _FLASH_CSF_DEVICE_BYTES},
+         ranks=_FLASH_RANKS,
+         plain_ranks=_FLASH_PLAIN_RANKS,
+         served_model_name=_FLASH_SERVED_NAME,
+@@ -584,6 +591,7 @@ class Mistral5Parameters(RecipeParameters):
          ),
      )
      gdp_quantization: GDPQuantizationParameters = GDPQuantizationParameters()
-+    expert_scale_compression: Mistral5ExpertScaleCompressionParameters = Mistral5ExpertScaleCompressionParameters()
++    expert_scale_compression: ExpertScaleCompressionParameters = ExpertScaleCompressionParameters()
      steering_sidecar: str | None = param(
          None,
          flag="--steering-sidecar",
-@@ -643,6 +672,12 @@ class Mistral5Parameters(RecipeParameters):
+@@ -643,6 +651,12 @@ class Mistral5Parameters(RecipeParameters):
                      "--gdp-quantization mxfp8 requires 128-aligned per-rank GDP dimensions "
                      f"(hidden={hidden_size}, wqkv_gate_rows={qkv_rows}, wo_cols={o_cols} at TP{context.world_size})"
                  )
@@ -295,10 +289,10 @@ index 3292ee3..4542320 100644
      def load_latent_moe(
 diff --git a/tests/mistral5/test_csf_scales.py b/tests/mistral5/test_csf_scales.py
 new file mode 100644
-index 0000000..32cdb9b
+index 0000000..27fb224
 --- /dev/null
 +++ b/tests/mistral5/test_csf_scales.py
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,139 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -313,11 +307,13 @@ index 0000000..32cdb9b
 +import torch
 +
 +from hyperflare_recipes.components.parallel import TensorParallelShard
-+from hyperflare_recipes.parameters import TieredMoeOffloadParameters
++from hyperflare_recipes.parameters import (
++    ExpertScaleCompressionParameters,
++    TieredMoeOffloadParameters,
++)
 +from hyperflare_recipes.recipes.mistral5 import bootstrap as m5_bootstrap
 +from hyperflare_recipes.recipes.mistral5 import weights as m5_weights
 +from hyperflare_recipes.recipes.mistral5.recipe import (
-+    Mistral5ExpertScaleCompressionParameters,
 +    Mistral5Parameters,
 +    RECIPE,
 +)
@@ -339,12 +335,14 @@ index 0000000..32cdb9b
 +
 +    p_csf = replace(
 +        RECIPE.parameters,
-+        expert_scale_compression=Mistral5ExpertScaleCompressionParameters(encoding="csf"),
++        expert_scale_compression=ExpertScaleCompressionParameters(encoding="csf"),
 +    )
 +    p_csf.validate(ctx)
++    native_bytes = RECIPE.base_weights_bytes(ckpt, 4, p_csf.speculation)
++    assert p_csf.adjust_weights_bytes(native_bytes, ctx) < native_bytes
 +
 +    p_bad = Mistral5Parameters(
-+        expert_scale_compression=Mistral5ExpertScaleCompressionParameters(encoding="csf"),
++        expert_scale_compression=ExpertScaleCompressionParameters(encoding="csf"),
 +        tiered_moe_offload=TieredMoeOffloadParameters(enabled=True),
 +    )
 +    with pytest.raises(UsageError, match="offload"):
@@ -434,18 +432,3 @@ index 0000000..32cdb9b
 +    assert (512, 3584, 48) in persistent_shapes
 +    assert (512, 1536, 112) in persistent_shapes
 +    assert loader._expert_scale_scratch is not None
-+
-+
-+def test_prefill_stream_overlap_disabled_on_integrated_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
-+    monkeypatch.setattr(
-+        m5_bootstrap.torch.cuda,
-+        "get_device_properties",
-+        lambda _dev: SimpleNamespace(is_integrated=True),
-+    )
-+    assert m5_bootstrap._is_integrated_cuda("cuda:0") is True
-+    monkeypatch.setattr(
-+        m5_bootstrap.torch.cuda,
-+        "get_device_properties",
-+        lambda _dev: SimpleNamespace(is_integrated=False),
-+    )
-+    assert m5_bootstrap._is_integrated_cuda("cuda:0") is False
