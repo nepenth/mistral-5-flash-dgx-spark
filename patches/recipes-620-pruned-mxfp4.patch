@@ -1,0 +1,1664 @@
+diff --git a/docs/TODO.txt b/docs/TODO.txt
+index 17e048f..1f27c13 100644
+--- a/docs/TODO.txt
++++ b/docs/TODO.txt
+@@ -730,7 +730,9 @@
+ [ ] Qualify Mistral 5 (`mistral5`) on declared-but-untested topologies:
+     single-host SM120 TP4 (resident) and TP2 (`--enable-offload`) for
+     `nemochonk-nano`, single-host/multi-host TP8 for `nemochonk-flash`,
+-    cross-node RoCE TP (`--ranks` / `ignition join`) for both variants, and
++    cross-node RoCE TP (`--ranks` / `ignition join`) for both variants,
++    `nemochonk-flash-pruned-mxfp4` (resident TP4, SM121 / RoCE TP2 unqualified,
++    tiered MoE offload blocked on per-layer expert widths), and
+     SM103/SM121 resident and tiered MoE offload execution. Single-host SM120
+     resident TP1/TP2 and TP1 tiered MoE offload for `nemochonk-nano`, plus
+     resident TP4 and TP1/TP2 tiered MoE offload for `nemochonk-flash` (text,
+diff --git a/docs/model-preparation.md b/docs/model-preparation.md
+index 7efb63e..e6bb55e 100644
+--- a/docs/model-preparation.md
++++ b/docs/model-preparation.md
+@@ -229,7 +229,7 @@ architecture, quirks, and qualification status):
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `gemma4` (`gemma-4-{e2b,e4b,12b,26b-a4b,31b}[-nvfp4]`) | 1, 2, 4 | 262,144 (128) | 4 / 4096 / 5 rect (derived) | Y (26B/31B) / Y / N | `--native-dense-activations` |
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `muse_glimmer` (`muse-glimmer-1.5-30b-nvfp4`) | 1, 2 | 262,144 (128; up to 1M) | 4 / 2048 / 7 packed (64, b=16, `dflash2`) | Y / Y / N | `--kv-cache-dtype`, `--language-model-only`, `--native-dense-activations` |
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `muse_spark` (`muse-spark-open-nvfp4`) | 8 | 262,144 (128) | 4 / 4096 / 7 packed (32, b=64) | N / Y / N | `--native-dense-activations` |
+-| [Mistral 5](models/mistral.md) | `mistral5` (`nemochonk-nano`, `mistral5`, `nemochonk-flash`, `mistral5-flash`) | 1, 2, 4 (Nano); 1*, 2*, 4, 8 (Flash) | 1,048,576 (64; 128/256/512 with DCP) | 8 / 4096 / 3 rect (64) | Y / N / N | `--packed-prefill`, `--mixed-prefill`, `--enable-offload`, `--gdp-quantization`, `--draft-head-quantization`, `--mtp-overlay`, `--mtp-local-window`, `--native-dense-activations`, `--no-stream-overlap`, `--no-context-parallel`, `--steering-sidecar` |
++| [Mistral 5](models/mistral.md) | `mistral5` (`nemochonk-nano`, `mistral5`, `nemochonk-flash`, `mistral5-flash`, `nemochonk-flash-pruned-mxfp4`, `mistral5-flash-pruned-mxfp4`) | 1, 2, 4 (Nano); 1*, 2*, 4, 8 (Flash); 4 (Pruned Flash; 1, 2, 4 SM103) | 1,048,576 (64; 128/256/512 with DCP) | 8 / 4096 / 3 rect (64) | Y / N / N | `--packed-prefill`, `--mixed-prefill`, `--enable-offload`, `--gdp-quantization`, `--draft-head-quantization`, `--mtp-overlay`, `--mtp-local-window`, `--native-dense-activations`, `--no-stream-overlap`, `--no-context-parallel`, `--steering-sidecar` |
+ | [Dots.OCR](models/dots_ocr.md) | `dots_ocr` (`dots-ocr`) | 1 | 16,384 (128) | 32 / 4096 / none | Y / N / N | `--online-mxfp8`, `--online-mxfp8-scope`, `--language-model-only`, `--image-concurrency`, `--native-dense-activations` |
+ | [OvisOCR3](models/ovis_ocr3.md) | `ovis_ocr3` (`ovis-ocr3`) | 1 | 32,768 (128) | 64 / 4096 / none | Y / N / N | `--online-mxfp8`, `--online-mxfp8-scope`, `--native-dense-activations` |
+ 
+diff --git a/docs/models/mistral.md b/docs/models/mistral.md
+index 5637b54..b1a4e69 100644
+--- a/docs/models/mistral.md
++++ b/docs/models/mistral.md
+@@ -14,7 +14,15 @@
+     replicated front-end/adapter plus 3.05 GiB / world_size TP-sharded 30-layer
+     tower); 6.07 GiB draft weights; declared TP1/TP2 with tiered MoE offload or
+     on SM103, TP4, or TP8).
+-  Both variants share a 1,048,576-token context, 64-token logical pages on TP1
++  - `nemochonk-flash-pruned-mxfp4` / `mistral5-flash-pruned-mxfp4` ->
++    `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300@ad015955` (195.5 GiB
++    stored; dead-neuron width-pruned `ml5_mxfp4_pruned_v1` routed experts and
++    pre-quantized `FP8_E4M3` + `qscale_weight` linears across GDP, routed
++    latent, shared experts, dense FFNs, Sparse MQA, and `mtp_linear`; declared
++    resident TP4 on non-SM103 and TP1/TP2/TP4 on SM103, with TP8 excluded by
++    128-aligned GDP `wo` columns and tiered MoE offload rejected pending
++    heterogeneous per-layer expert widths).
++  All three variants share a 1,048,576-token context, 64-token logical pages on TP1
+   (`128` on TP2 / `256` on TP4 / `512` on TP8 with DCP), and
+   `SamplingDefaults(temperature=1.0, top_p=1.0, top_k=-1, min_p=0.005)`
+   verified from their model cards. Default preparation targets concurrency 8
+@@ -51,7 +59,14 @@
+     with RMSNorm, 1 shared BF16 expert, normalized sigmoid routing with
+     logit-space load-balancing bias) and 4 blocks carry dense BF16 squared-ReLU
+     FFNs (`hidden_dim=22528`, tanh-clamped at 16.0). Attention, shared-expert,
+-    MTP, and vision-adapter linears are BF16 (no `quantization` section).
++    MTP, and vision-adapter linears are BF16 on the unpruned Flash checkpoint
++    (no `quantization` section); the width-pruned `nemochonk-flash-pruned-mxfp4`
++    variant ships pre-quantized `FP8_E4M3` + FP32 UE8M0 `qscale_weight` linears
++    across GDP (`wq`/`wk`/`wv`/`wo_gate`/`wo`), routed latent projections
++    (`routed_expert_down_proj`/`routed_expert_up_proj`), shared experts
++    (`shared_experts.w1`/`w2`), dense FFNs (`ffn.ffn.w1`/`w2`), Sparse MQA
++    (`wq`/`wk`/`wv`/`wo`), and `mtp_linear`, while keeping `w_decay`, `w_beta`,
++    `gate`, `indexer`, embeddings, `output`, and vision weights BF16.
+   A 3-stream static-logit wide residual connects sublayers. Target Sparse MQA KV
+   caches use FP8 E4M3 with block-128 scales and planar FP8 DSA index keys.
+   Output logits accumulate in FP32 (`unemb_logits_in_fp32=true`). In default
+@@ -208,8 +223,9 @@
+   (`nemochonk-nano`) and verified at Layer-2 SM120 CUDA on TP1 and TP2
+   (`vocabulary_parallel`, DCP `world=2`, and `stream_overlap`); TP > 1 live
+   `flare run` `--mixed-prefill` serving, Nano TP4, Nano TP2 offload, Flash TP8,
+-  cross-node RoCE TP, and
+-  SM103/SM121 resident and offload execution are declared but unqualified
++  cross-node RoCE TP, `nemochonk-flash-pruned-mxfp4` (declared TP4 non-SM103 /
++  TP1, TP2, TP4 SM103; SM121 / RoCE TP2 unqualified), and SM103/SM121 resident
++  and offload execution are declared but unqualified
+   (tracked in [`docs/TODO.txt`](../TODO.txt)).
+ 
+ ## LocalSpark MTP
+diff --git a/hyperflare_recipes/recipes/mistral5/bootstrap.py b/hyperflare_recipes/recipes/mistral5/bootstrap.py
+index 336537e..5ce759d 100644
+--- a/hyperflare_recipes/recipes/mistral5/bootstrap.py
++++ b/hyperflare_recipes/recipes/mistral5/bootstrap.py
+@@ -2883,6 +2883,13 @@ def _configure_tiered_moe(
+     """Configure tiered MoE offload or shared extents with MTP expert overlay isolation."""
+     model_cfg: Mistral5Config = manifest.config
+     include_mtp_moe = bool(config.mtp and model_cfg.mtp is not None and model_cfg.mtp.is_moe)
++    if (config.tiered_moe_offload.enabled or config.tiered_moe_offload.extents_dir is not None) and bool(
++        model_cfg.pruned_expert_hidden_dims
++    ):
++        raise ValueError(
++            "Tiered MoE offload (--enable-offload / --offload-extents-dir) does not support "
++            "pruned heterogeneous-width Mistral 5 checkpoints"
++        )
+     num_moe_layers = sum(1 for block in model_cfg.blocks if block.is_moe) + (1 if include_mtp_moe else 0)
+     max_decode_tokens = max(
+         max(config.batch_capacities, default=1),
+diff --git a/hyperflare_recipes/recipes/mistral5/config.py b/hyperflare_recipes/recipes/mistral5/config.py
+index 2f5944c..f3a7a71 100644
+--- a/hyperflare_recipes/recipes/mistral5/config.py
++++ b/hyperflare_recipes/recipes/mistral5/config.py
+@@ -9,6 +9,7 @@ from collections.abc import Mapping
+ from dataclasses import dataclass
+ import json
+ from pathlib import Path
++from types import MappingProxyType
+ from typing import Any, Literal
+ 
+ from hyperflare_recipes.components.parallel import TensorParallelShard
+@@ -327,9 +328,9 @@ class QuantizationConfig:
+         converted: Mapping[str, Any] | None = None,
+     ) -> QuantizationConfig:
+         cfg = cls(
+-            qscheme_act=str(raw["qscheme_act"]),
+-            qformat_act=str(raw["qformat_act"]),
+-            qdynamic_act=_require_bool(raw, "qdynamic_act"),
++            qscheme_act=str(raw.get("qscheme_act", "BLOCK")),
++            qformat_act=str(raw.get("qformat_act", "fp8_e4m3")),
++            qdynamic_act=_require_bool(raw, "qdynamic_act", default=True),
+             qscheme_weight=str(raw["qscheme_weight"]),
+             qformat_weight=str(raw["qformat_weight"]),
+             use_ue8m0_for_qscales=_require_bool(raw, "use_ue8m0_for_qscales"),
+@@ -341,7 +342,10 @@ class QuantizationConfig:
+             pack_mxfp4_routed_experts=bool((converted or {}).get("PackMxfp4RoutedExperts", False)),
+         )
+         if (
+-            cfg.qscheme_weight != "BLOCK"
++            cfg.qscheme_act != "BLOCK"
++            or cfg.qformat_act != "fp8_e4m3"
++            or cfg.qdynamic_act is not True
++            or cfg.qscheme_weight != "BLOCK"
+             or cfg.qformat_weight != "fp8_e4m3"
+             or not cfg.use_ue8m0_for_qscales
+             or cfg.block_size_out != 1
+@@ -574,6 +578,7 @@ class Mistral5Config:
+     mtp: MTPConfig | None
+     blocks: tuple[FusedBlockSpec, ...]
+     pack_mxfp4_routed_experts: bool = False
++    pruned_expert_hidden_dims: Mapping[int, int] = MappingProxyType({})
+ 
+     @classmethod
+     def load(cls, snapshot: str | Path) -> Mistral5Config:
+@@ -623,6 +628,51 @@ class Mistral5Config:
+         mtp_raw = raw.get("mtp")
+         mtp = None if mtp_raw is None else MTPConfig.from_dict(mtp_raw)
+         blocks = _build_fused_blocks(pattern, dsa, moe)
++        pruned_raw = raw.get("mxfp4_pruned_experts")
++        pruned_expert_hidden_dims: dict[int, int] = {}
++        if pruned_raw is not None:
++            if not isinstance(pruned_raw, Mapping):
++                raise ValueError("Mistral 5 mxfp4_pruned_experts must be a mapping")
++            if pruned_raw.get("format") != "ml5_mxfp4_pruned_v1":
++                raise ValueError(
++                    f"Unsupported mxfp4_pruned_experts.format: {pruned_raw.get('format')!r}"
++                )
++            blocks_raw = pruned_raw.get("blocks")
++            if not isinstance(blocks_raw, Mapping) or not blocks_raw:
++                raise ValueError("mxfp4_pruned_experts.blocks must be a nonempty mapping")
++            for raw_bid, buckets in blocks_raw.items():
++                if not isinstance(raw_bid, str) or not raw_bid.isdigit():
++                    raise ValueError(f"Invalid pruned block key: {raw_bid!r}")
++                bid = int(raw_bid)
++                if not (0 <= bid < len(blocks)) or not blocks[bid].is_moe:
++                    raise ValueError(
++                        f"mxfp4_pruned_experts block {bid} does not refer to a trunk MoE block"
++                    )
++                if (
++                    not isinstance(buckets, list)
++                    or len(buckets) != 1
++                    or not isinstance(buckets[0], list)
++                    or len(buckets[0]) != 2
++                ):
++                    raise ValueError(
++                        f"Unsupported pruned bucket spec for block {bid}: {buckets!r}"
++                    )
++                b_experts, b_width = buckets[0]
++                if type(b_experts) is not int or b_experts != moe.num_experts:
++                    raise ValueError(
++                        f"mxfp4_pruned_experts block {bid} expert count {b_experts!r} "
++                        f"does not match moe.num_experts={moe.num_experts}"
++                    )
++                if (
++                    type(b_width) is not int
++                    or not (0 < b_width <= moe.expert_hidden_dim)
++                    or b_width % 128 != 0
++                ):
++                    raise ValueError(
++                        f"mxfp4_pruned_experts block {bid} width {b_width!r} must be a positive "
++                        f"multiple of 128 <= moe.expert_hidden_dim={moe.expert_hidden_dim}"
++                    )
++                pruned_expert_hidden_dims[bid] = b_width
+ 
+         cfg = cls(
+             dim=_require_pos_int(raw, "dim"),
+@@ -651,6 +701,7 @@ class Mistral5Config:
+             mtp=mtp,
+             blocks=blocks,
+             pack_mxfp4_routed_experts=pack_mxfp4_routed_experts,
++            pruned_expert_hidden_dims=MappingProxyType(pruned_expert_hidden_dims),
+         )
+         if cfg.n_kv_heads != 1:
+             raise ValueError(f"Mistral 5 sparse MQA requires n_kv_heads=1, got {cfg.n_kv_heads}")
+@@ -704,9 +755,44 @@ class Mistral5Config:
+         world = 1 if shard is None else shard.world_size
+         return self.moe.shared_intermediate_dim // world
+ 
+-    def local_expert_intermediate(self, shard: TensorParallelShard | None = None) -> int:
+-        world = 1 if shard is None else shard.world_size
+-        return self.moe.expert_hidden_dim // world
++    def expert_hidden_dim_for_block(self, block_idx: int | None) -> int:
++        if block_idx is None:
++            return self.moe.expert_hidden_dim
++        return self.pruned_expert_hidden_dims.get(block_idx, self.moe.expert_hidden_dim)
++
++    def partition_routed_experts(
++        self,
++        block_idx: int | None,
++        shard: TensorParallelShard | None = None,
++        *,
++        expert_hidden_dim: int | None = None,
++    ) -> tuple[int, int, int]:
++        """Return ``(first, last, valid)`` routed expert bounds for one TP shard.
++
++        Unpruned checkpoints whose width divides ``world_size * 128`` keep exact
++        128-row sharding (preserving baseline Flash TP8 8x896 balance). Pruned
++        heterogeneous-width checkpoints use 256-row ``padded_partition``.
++        """
++        active_shard = TensorParallelShard(0, 1) if shard is None else shard
++        inter = self.expert_hidden_dim_for_block(block_idx) if expert_hidden_dim is None else expert_hidden_dim
++        if not self.pruned_expert_hidden_dims and inter % (active_shard.world_size * 128) == 0:
++            first, last = active_shard.partition(inter, alignment=128)
++        elif inter % (active_shard.world_size * 256) == 0:
++            first, last = active_shard.partition(inter, alignment=256)
++        elif inter % 128 == 0:
++            first, last = active_shard.padded_partition(inter, alignment=256)
++        else:
++            raise ValueError(
++                f"expert_hidden_dim={inter} must be divisible by 128 for MXFP4 TP sharding"
++            )
++        valid = max(0, min(last, inter) - first)
++        return first, last, valid
++
++    def local_expert_intermediate_for_block(
++        self, block_idx: int | None, shard: TensorParallelShard | None = None
++    ) -> int:
++        first, last, _ = self.partition_routed_experts(block_idx, shard)
++        return last - first
+ 
+     def local_vocab_size(self, shard: TensorParallelShard | None = None) -> int:
+         world = 1 if shard is None else shard.world_size
+@@ -786,8 +872,10 @@ class Mistral5Config:
+         *,
+         with_wide_residual: bool,
+         with_shortcut: bool,
++        expert_hidden_dim: int | None = None,
+     ) -> None:
+         moe = self.moe
++        expert_inter = moe.expert_hidden_dim if expert_hidden_dim is None else expert_hidden_dim
+         specs[f"{prefix}.ffn_norm.weight"] = ("BF16", (self.dim,))
+         if with_wide_residual:
+             n_res = self.wide_residual.num_residuals
+@@ -817,13 +905,13 @@ class Mistral5Config:
+         for e in range(moe.num_experts):
+             ep = f"{prefix}.experts.{e}"
+             if packed:
+-                specs[f"{ep}.w1.weight"] = ("U8", (moe.expert_hidden_dim, moe.expert_latent_dim // 2))
+-                specs[f"{ep}.w1.weight_scale"] = ("U8", (moe.expert_hidden_dim, moe.expert_latent_dim // 32))
+-                specs[f"{ep}.w2.weight"] = ("U8", (moe.expert_latent_dim, moe.expert_hidden_dim // 2))
+-                specs[f"{ep}.w2.weight_scale"] = ("U8", (moe.expert_latent_dim, moe.expert_hidden_dim // 32))
++                specs[f"{ep}.w1.weight"] = ("U8", (expert_inter, moe.expert_latent_dim // 2))
++                specs[f"{ep}.w1.weight_scale"] = ("U8", (expert_inter, moe.expert_latent_dim // 32))
++                specs[f"{ep}.w2.weight"] = ("U8", (moe.expert_latent_dim, expert_inter // 2))
++                specs[f"{ep}.w2.weight_scale"] = ("U8", (moe.expert_latent_dim, expert_inter // 32))
+             else:
+-                specs[f"{ep}.w1.weight"] = ("BF16", (moe.expert_hidden_dim, moe.expert_latent_dim))
+-                specs[f"{ep}.w2.weight"] = ("BF16", (moe.expert_latent_dim, moe.expert_hidden_dim))
++                specs[f"{ep}.w1.weight"] = ("BF16", (expert_inter, moe.expert_latent_dim))
++                specs[f"{ep}.w2.weight"] = ("BF16", (moe.expert_latent_dim, expert_inter))
+ 
+     def expected_backbone_tensors(self) -> dict[str, tuple[str, tuple[int, ...]]]:
+         """Return expected ``name -> (dtype, shape)`` for every text backbone tensor."""
+@@ -872,7 +960,11 @@ class Mistral5Config:
+                 fp = block.ffn_prefix
+                 assert fp is not None
+                 self._add_moe_spec(
+-                    specs, fp, with_wide_residual=True, with_shortcut=block.has_shortcut_moe
++                    specs,
++                    fp,
++                    with_wide_residual=True,
++                    with_shortcut=block.has_shortcut_moe,
++                    expert_hidden_dim=self.expert_hidden_dim_for_block(block.block_idx),
+                 )
+         return specs
+ 
+diff --git a/hyperflare_recipes/recipes/mistral5/recipe.py b/hyperflare_recipes/recipes/mistral5/recipe.py
+index e8a8e69..b966552 100644
+--- a/hyperflare_recipes/recipes/mistral5/recipe.py
++++ b/hyperflare_recipes/recipes/mistral5/recipe.py
+@@ -10,6 +10,7 @@ from collections.abc import Sequence
+ from dataclasses import dataclass, replace
+ import hashlib
+ import json
++import math
+ from pathlib import Path
+ import stat
+ import struct
+@@ -105,9 +106,40 @@ _FLASH_BACKBONE_OFFLOADED_EXPERT_BYTES = 215_620_780_032
+ _FLASH_MTP_OFFLOADED_EXPERT_BYTES = 5_989_466_112
+ _FLASH_OFFLOADED_EXPERT_BYTES = _FLASH_BACKBONE_OFFLOADED_EXPERT_BYTES + _FLASH_MTP_OFFLOADED_EXPERT_BYTES
+ 
++_FLASH_PRUNED_REPO = "TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300"
++_FLASH_PRUNED_REVISION = "ad015955e04c32b54ed38f74f515667fb73bdd0e"
++_FLASH_PRUNED_SERVED_NAME = "NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300"
++# Exact sum of all 49 consolidated safetensors shards from index metadata.
++_FLASH_PRUNED_STORED_BYTES = 209_923_079_766
++# Exact unpadded text backbone + MTP packed byte estimate (baseline Flash minus pruned expert bytes
++# and pre-quantized FP8+scale linear savings; vision tracked separately via RankCosts.vision_bytes).
++# Per-rank 256-row padding overhead for heterogeneous pruned widths is added in adjust_weights_bytes().
++_FLASH_PRUNED_DEVICE_BYTES = 205_684_575_830
++# Per-layer pruned expert intermediate widths (512 experts, latent=1536, 835,584 B/row/layer).
++_FLASH_PRUNED_EXPERT_WIDTHS = (
++    2560, 5248, 6144, 1920, 5760, 1792, 4224, 2304,
++    3712, 3328, 3072, 4224, 6656, 6656, 6272, 7040,
++)
++_FLASH_PRUNED_BYTES_PER_ROW = 835_584
++
++
++def _flash_pruned_padding_bytes(world_size: int) -> int:
++    """Return per-rank 256-row padded_partition overhead across the 16 pruned MoE layers."""
++    if world_size <= 0:
++        return 0
++    extra_rows = sum(math.ceil(w / (world_size * 256)) * 256 - w // world_size for w in _FLASH_PRUNED_EXPERT_WIDTHS)
++    return extra_rows * _FLASH_PRUNED_BYTES_PER_ROW
++
+ 
+ def _is_flash_checkpoint(checkpoint: Checkpoint | None) -> bool:
+-    return checkpoint is not None and checkpoint.repository == _FLASH_REPO
++    return checkpoint is not None and checkpoint.repository in (
++        _FLASH_REPO,
++        _FLASH_PRUNED_REPO,
++    )
++
++
++def _is_prequantized_mxfp8_checkpoint(checkpoint: Checkpoint | None) -> bool:
++    return checkpoint is not None and checkpoint.repository == _FLASH_PRUNED_REPO
+ 
+ 
+ def _is_low_vram_discrete_gpus(gpus: Sequence[Any]) -> bool:
+@@ -242,6 +274,22 @@ def _flash_checkpoint(alias: str) -> Checkpoint:
+     )
+ 
+ 
++def _flash_pruned_checkpoint(alias: str) -> Checkpoint:
++    return Checkpoint(
++        alias=alias,
++        repository=_FLASH_PRUNED_REPO,
++        revision=_FLASH_PRUNED_REVISION,
++        architecture="Mistral5ForConditionalGeneration",
++        stored_bytes=_FLASH_PRUNED_STORED_BYTES,
++        device_bytes=_FLASH_PRUNED_DEVICE_BYTES,
++        # Conservative upper bound (MTP non-routed linears are MXFP8 on the pruned checkpoint).
++        draft_bytes=_FLASH_DRAFT_BYTES,
++        ranks=_FLASH_RANKS,
++        plain_ranks=_FLASH_PLAIN_RANKS,
++        served_model_name=_FLASH_PRUNED_SERVED_NAME,
++    )
++
++
+ _NANO_GDP_LAYERS = 32
+ _NANO_GDP_QKV_GATE_ROWS = 18_432
+ _NANO_GDP_OUT_COLS = 1_536
+@@ -622,6 +670,8 @@ class Mistral5Parameters(RecipeParameters):
+ 
+     def filter_world_sizes(self, world_sizes: tuple[int, ...], context: ParameterContext) -> tuple[int, ...]:
+         sizes = super().filter_world_sizes(world_sizes, context)
++        if _is_prequantized_mxfp8_checkpoint(context.checkpoint):
++            sizes = tuple(size for size in sizes if _gdp_mxfp8_supported(size, context.checkpoint))
+         if _is_flash_checkpoint(context.checkpoint) and not self.tiered_moe_offload.enabled:
+             is_sm103 = bool(context.gpus and all(gpu.capability == (10, 3) for gpu in context.gpus))
+             if not is_sm103:
+@@ -634,15 +684,29 @@ class Mistral5Parameters(RecipeParameters):
+             sidecar_path = Path(self.steering_sidecar).expanduser()
+             if not sidecar_path.is_file():
+                 raise UsageError(f"--steering-sidecar file does not exist: {sidecar_path}")
+-        if self.gdp_quantization.gdp_quantization == "mxfp8" and context.world_size is not None:
++        if (
++            (self.gdp_quantization.gdp_quantization == "mxfp8" or _is_prequantized_mxfp8_checkpoint(context.checkpoint))
++            and context.world_size is not None
++        ):
+             if not _gdp_mxfp8_supported(context.world_size, context.checkpoint):
+                 hidden_size, _, qkv_gate_rows, out_cols = _gdp_mxfp8_dimensions(context.checkpoint)
+                 qkv_rows = qkv_gate_rows // context.world_size
+                 o_cols = out_cols // context.world_size
++                reason = (
++                    "--gdp-quantization mxfp8"
++                    if self.gdp_quantization.gdp_quantization == "mxfp8"
++                    else "pre-quantized MXFP8 GDP checkpoint"
++                )
+                 raise UsageError(
+-                    "--gdp-quantization mxfp8 requires 128-aligned per-rank GDP dimensions "
++                    f"{reason} requires 128-aligned per-rank GDP dimensions "
+                     f"(hidden={hidden_size}, wqkv_gate_rows={qkv_rows}, wo_cols={o_cols} at TP{context.world_size})"
+                 )
++        if self.tiered_moe_offload.enabled or self.tiered_moe_offload.extents_dir is not None:
++            if _is_prequantized_mxfp8_checkpoint(context.checkpoint):
++                raise UsageError(
++                    "--enable-offload / --offload-extents-dir is not supported for pruned heterogeneous-width "
++                    "Mistral 5 Flash checkpoints until tiered MoE supports per-layer expert widths"
++                )
+         if self.tiered_moe_offload.enabled:
+             if self.tiered_moe_offload.predictor_weights is not None:
+                 raise UsageError(
+@@ -712,8 +776,12 @@ class Mistral5Parameters(RecipeParameters):
+         fmt = self.draft_quantization.draft_head_quantization
+         if fmt is not None and spec_active and context.world_size is not None:
+             weights_bytes += _draft_head_bytes(fmt, context.world_size, hidden_size=hidden_size)
++        prequantized_mxfp8 = _is_prequantized_mxfp8_checkpoint(context.checkpoint)
++        if prequantized_mxfp8 and context.world_size is not None:
++            weights_bytes += _flash_pruned_padding_bytes(context.world_size)
+         if (
+             self.gdp_quantization.gdp_quantization == "mxfp8"
++            and not prequantized_mxfp8
+             and context.world_size is not None
+             and _gdp_mxfp8_supported(context.world_size, context.checkpoint)
+         ):
+@@ -852,6 +920,8 @@ RECIPE = Recipe(
+         _nano_checkpoint("mistral5"),
+         _flash_checkpoint("nemochonk-flash"),
+         _flash_checkpoint("mistral5-flash"),
++        _flash_pruned_checkpoint("nemochonk-flash-pruned-mxfp4"),
++        _flash_pruned_checkpoint("mistral5-flash-pruned-mxfp4"),
+     ),
+     context=1_048_576,
+     page_tokens=64,
+diff --git a/hyperflare_recipes/recipes/mistral5/weights.py b/hyperflare_recipes/recipes/mistral5/weights.py
+index 3292ee3..7801240 100644
+--- a/hyperflare_recipes/recipes/mistral5/weights.py
++++ b/hyperflare_recipes/recipes/mistral5/weights.py
+@@ -157,19 +157,64 @@ def validate_checkpoint_inventory(
+             continue
+         actual[name] = (meta.dtype, meta.shape)
+ 
+-    extra = sorted(actual.keys() - expected.keys())
++    quant = manifest.config.quantization
++    block_in = quant.block_size_in if quant is not None else 32
++    optional_fp8_scale_suffixes = (
++        ".attention.wq.qscale_weight",
++        ".attention.wk.qscale_weight",
++        ".attention.wv.qscale_weight",
++        ".attention.wo_gate.qscale_weight",
++        ".attention.wo.qscale_weight",
++        ".routed_expert_down_proj.qscale_weight",
++        ".routed_expert_up_proj.qscale_weight",
++    )
++    marker_only_scale_suffixes = (
++        ".attention.w_decay.qscale_weight",
++        ".attention.w_beta.qscale_weight",
++    )
++    extra_candidates = actual.keys() - expected.keys()
++    unexpected_extra: list[str] = []
++    accepted_extra_scales: set[str] = set()
++    accepted_marker_scales: set[str] = set()
++    for name in sorted(extra_candidates):
++        if quant is not None and name.startswith(("layers.", "mtp_layers.")):
++            is_fp8_scale = name.endswith(optional_fp8_scale_suffixes)
++            is_marker_scale = name.endswith(marker_only_scale_suffixes)
++            if is_fp8_scale or is_marker_scale:
++                base_name = name[: -len(".qscale_weight")] + ".weight"
++                base_spec = expected.get(base_name)
++                if base_spec is not None and len(base_spec[1]) == 2 and base_spec[1][1] % block_in == 0:
++                    exp_scale = ("F32", (base_spec[1][0], base_spec[1][1] // block_in))
++                    if actual[name] == exp_scale:
++                        if is_fp8_scale:
++                            accepted_extra_scales.add(name)
++                        else:
++                            accepted_marker_scales.add(name)
++                        continue
++        unexpected_extra.append(name)
++
+     missing = sorted(expected.keys() - actual.keys())
+-    if extra or missing:
++    if unexpected_extra or missing:
+         raise CheckpointError(
+-            f"Mistral 5 checkpoint tensor mismatch: extra={len(extra)} ({extra[:5]}), "
++            f"Mistral 5 checkpoint tensor mismatch: extra={len(unexpected_extra)} ({unexpected_extra[:5]}), "
+             f"missing={len(missing)} ({missing[:5]})"
+         )
+     mismatched: list[str] = []
+     for name, exp_spec in expected.items():
+-        if actual[name] != exp_spec:
+-            mismatched.append(f"{name}: expected {exp_spec}, got {actual[name]}")
+-            if len(mismatched) >= 5:
+-                break
++        got_spec = actual[name]
++        if got_spec == exp_spec:
++            continue
++        if (
++            exp_spec[0] == "BF16"
++            and got_spec == ("F8_E4M3", exp_spec[1])
++            and name.endswith(".weight")
++        ):
++            scale_name = name[: -len(".weight")] + ".qscale_weight"
++            if scale_name in expected or scale_name in accepted_extra_scales:
++                continue
++        mismatched.append(f"{name}: expected {exp_spec}, got {got_spec}")
++        if len(mismatched) >= 5:
++            break
+     if mismatched:
+         raise CheckpointError("Mistral 5 tensor dtype/shape mismatch: " + "; ".join(mismatched))
+ 
+@@ -196,6 +241,40 @@ def mxfp8_scale_exponents(scale: torch.Tensor, *, validate: bool = True) -> torc
+     return exp.to(torch.uint8)
+ 
+ 
++def _pack_mxfp8_weight(
++    qweight_src: torch.Tensor,
++    e8m0_src: torch.Tensor,
++    *,
++    allocate=None,
++    retain_scale_rows: bool = True,
++) -> MXFP8LinearWeight:
++    from b12x.gemm.blockscaled import pack_weight
++
++    rows, cols = (int(d) for d in qweight_src.shape)
++    if allocate is not None and cols % 128 == 0:
++        qweight = allocate((rows, cols), dtype=torch.float8_e4m3fn, device=qweight_src.device)
++        qweight.copy_(qweight_src)
++    else:
++        qweight = qweight_src.contiguous()
++    if allocate is not None and retain_scale_rows and cols % 128 == 0:
++        e8m0 = allocate((rows, cols // 32), dtype=torch.uint8, device=e8m0_src.device)
++        e8m0.copy_(e8m0_src)
++    else:
++        e8m0 = e8m0_src.contiguous()
++
++    packed = pack_weight(
++        qweight,
++        e8m0,
++        recipe="mxfp8",
++        allocate=allocate,
++        retain_scale_rows=retain_scale_rows,
++    )
++    for plane in (packed.weight.values, packed.weight.scale_rows, packed.weight.scale_mma):
++        if plane is not None:
++            record_numeric_tensor(plane)
++    return packed
++
++
+ def quantize_bf16_with_qscale_to_mxfp8(
+     weight: torch.Tensor,
+     qscale: torch.Tensor,
+@@ -205,8 +284,6 @@ def quantize_bf16_with_qscale_to_mxfp8(
+     validate_scales: bool = True,
+ ) -> MXFP8LinearWeight:
+     """Quantize a BF16 weight matrix with its FP32 UE8M0 ``qscale_weight`` into ``MXFP8LinearWeight``."""
+-    from b12x.gemm.blockscaled import pack_weight
+-
+     if weight.ndim != 2 or weight.dtype != torch.bfloat16 or not weight.is_cuda:
+         raise ValueError(f"Expected 2D CUDA BF16 weight, got {weight.dtype} {tuple(weight.shape)} on {weight.device}")
+     if qscale.ndim != 2 or qscale.dtype != torch.float32 or qscale.device != weight.device:
+@@ -221,28 +298,44 @@ def quantize_bf16_with_qscale_to_mxfp8(
+     scaled = (weight.view(rows, cols // 32, 32).float() / qscale.unsqueeze(-1)).reshape(rows, cols)
+     finfo = torch.finfo(torch.float8_e4m3fn)
+     quantized = scaled.clamp(finfo.min, finfo.max).to(torch.float8_e4m3fn)
++    return _pack_mxfp8_weight(
++        quantized,
++        e8m0_src,
++        allocate=allocate,
++        retain_scale_rows=retain_scale_rows,
++    )
+ 
+-    alloc = torch.empty if allocate is None else allocate
+-    if allocate is not None:
+-        qweight = alloc((rows, cols), dtype=torch.float8_e4m3fn, device=weight.device)
+-        qweight.copy_(quantized)
+-        e8m0 = alloc((rows, cols // 32), dtype=torch.uint8, device=weight.device)
+-        e8m0.copy_(e8m0_src)
+-    else:
+-        qweight = quantized.contiguous()
+-        e8m0 = e8m0_src.contiguous()
+ 
+-    packed = pack_weight(
+-        qweight,
+-        e8m0,
+-        recipe="mxfp8",
++def pack_prequantized_mxfp8_with_qscale(
++    weight: torch.Tensor,
++    qscale: torch.Tensor,
++    *,
++    allocate=None,
++    retain_scale_rows: bool = True,
++    validate_scales: bool = True,
++) -> MXFP8LinearWeight:
++    """Pack a pre-quantized ``float8_e4m3fn`` weight + FP32 UE8M0 ``qscale_weight`` into ``MXFP8LinearWeight``."""
++    if weight.ndim != 2 or weight.dtype != torch.float8_e4m3fn or not weight.is_cuda:
++        raise ValueError(
++            f"Expected 2D CUDA float8_e4m3fn weight, got {weight.dtype} {tuple(weight.shape)} on {weight.device}"
++        )
++    if qscale.ndim != 2 or qscale.dtype != torch.float32 or qscale.device != weight.device:
++        raise ValueError("Expected 2D CUDA float32 qscale_weight on the weight device")
++    rows, cols = (int(d) for d in weight.shape)
++    if cols % 32 != 0 or tuple(qscale.shape) != (rows, cols // 32):
++        raise ValueError(
++            f"Incompatible weight shape {tuple(weight.shape)} and qscale_weight shape {tuple(qscale.shape)}"
++        )
++
++    if validate_scales and bool(((weight.view(torch.uint8) & 0x7F) == 0x7F).any()):
++        raise ValueError("pre-quantized float8_e4m3fn weight contains non-finite values")
++    e8m0_src = mxfp8_scale_exponents(qscale, validate=validate_scales)
++    return _pack_mxfp8_weight(
++        weight,
++        e8m0_src,
+         allocate=allocate,
+         retain_scale_rows=retain_scale_rows,
+     )
+-    for plane in (packed.weight.values, packed.weight.scale_rows, packed.weight.scale_mma):
+-        if plane is not None:
+-            record_numeric_tensor(plane)
+-    return packed
+ 
+ 
+ @weight_container(("read_logit", "write_logit", "retention_logit"))
+@@ -556,6 +649,8 @@ class Mistral5Weights:
+ def planned_shard_shapes(
+     config: Mistral5Config,
+     shard: TensorParallelShard,
++    *,
++    block_idx: int | None = None,
+ ) -> dict[str, tuple[int, ...]]:
+     """Return expected rank-local tensor shapes for dry-checking TP1/TP2/TP4 sharding."""
+     config.validate_shard(shard)
+@@ -574,7 +669,7 @@ def planned_shard_shapes(
+     kv_rep = config.n_kv_heads * config.head_dim
+     dense_inter = config.hidden_dim // world
+     shared_inter = moe.shared_intermediate_dim // world
+-    expert_inter = moe.expert_hidden_dim // world
++    expert_inter = config.local_expert_intermediate_for_block(block_idx, shard)
+ 
+     return {
+         "embedding": (config.vocab_size, config.dim),
+@@ -870,7 +965,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+         column_range: tuple[int, int] | None = None,
+         temporary: bool = False,
+     ) -> MXFP8LinearWeight | torch.Tensor:
+-        """Load BF16 + FP32 ``qscale_weight`` slices and pack into one ``MXFP8LinearWeight``."""
++        """Load BF16 or FP8_E4M3 + FP32 ``qscale_weight`` slices and pack into one ``MXFP8LinearWeight``."""
+         self._require_open()
+         prefixes = tuple(prefixes)
+         ranges = (None,) * len(prefixes) if row_ranges is None else tuple(row_ranges)
+@@ -884,11 +979,20 @@ class Mistral5WeightLoader(DirectWeightLoader):
+ 
+         w_slices = []
+         s_slices = []
++        src_dtype: torch.dtype | None = None
+         for prefix, row_range in zip(prefixes, ranges, strict=True):
+             w_src = self._sources[f"{prefix}.weight"]
+             s_src = self._sources[f"{prefix}.qscale_weight"]
+-            if w_src.ndim != 2 or w_src.dtype != torch.bfloat16:
+-                raise ValueError(f"{prefix}.weight: expected 2D BF16 matrix, got {w_src.dtype} {tuple(w_src.shape)}")
++            if w_src.ndim != 2 or w_src.dtype not in (torch.bfloat16, torch.float8_e4m3fn):
++                raise ValueError(
++                    f"{prefix}.weight: expected 2D BF16 or FP8_E4M3 matrix, got {w_src.dtype} {tuple(w_src.shape)}"
++                )
++            if src_dtype is None:
++                src_dtype = w_src.dtype
++            elif w_src.dtype != src_dtype:
++                raise ValueError(
++                    f"Mixed source dtypes in MXFP8 linear group {prefixes}: {src_dtype} vs {w_src.dtype}"
++                )
+             n, k = (int(d) for d in w_src.shape)
+             if k % 32 != 0 or s_src.ndim != 2 or s_src.dtype != torch.float32 or tuple(s_src.shape) != (n, k // 32):
+                 raise ValueError(f"{prefix}.qscale_weight: expected FP32 {(n, k // 32)}, got {s_src.dtype} {tuple(s_src.shape)}")
+@@ -901,20 +1005,29 @@ class Mistral5WeightLoader(DirectWeightLoader):
+         if any(w.shape[1] != cols for w in w_slices):
+             raise ValueError("Fused MXFP8 linear group projections must share input width")
+         total_rows = sum(w.shape[0] for w in w_slices)
++        assert src_dtype is not None
+ 
+-        # Stage BF16 + FP32 inputs temporarily on GPU, then pack into persistent MXFP8 storage.
+-        bf16_stage = torch.empty((total_rows, cols), dtype=torch.bfloat16, device=self.device)
++        # Stage source + FP32 scale inputs temporarily on GPU, then pack into persistent MXFP8 storage.
++        w_stage = torch.empty((total_rows, cols), dtype=src_dtype, device=self.device)
+         scale_stage = torch.empty((total_rows, cols // 32), dtype=torch.float32, device=self.device)
+         offset = 0
+         for w_part, s_part in zip(w_slices, s_slices, strict=True):
+             stop = offset + w_part.shape[0]
+-            self._copy(bf16_stage[offset:stop], w_part, numeric=False)
++            self._copy(w_stage[offset:stop], w_part, numeric=False)
+             self._copy(scale_stage[offset:stop], s_part, numeric=False)
+             offset = stop
+         self._session.flush()
+         allocate = None if temporary else persistent_empty
++        if src_dtype == torch.float8_e4m3fn:
++            return pack_prequantized_mxfp8_with_qscale(
++                w_stage,
++                scale_stage,
++                allocate=allocate,
++                retain_scale_rows=True,
++                validate_scales=self.validate_scales,
++            )
+         return quantize_bf16_with_qscale_to_mxfp8(
+-            bf16_stage,
++            w_stage,
+             scale_stage,
+             allocate=allocate,
+             retain_scale_rows=True,
+@@ -1020,21 +1133,35 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             + (o_range[1] - o_range[0])
+         )
+         local_o_cols = o_range[1] - o_range[0]
+-        if quantize_mxfp8 and (self.config.dim % 128 != 0 or local_qkv_rows % 128 != 0 or local_o_cols % 128 != 0):
++        gdp_qscale_flags = [self._has_qscale(f"{attn}.{k}") for k in ("wq", "wk", "wv", "wo_gate", "wo")]
++        has_gdp_qscale = any(gdp_qscale_flags)
++        if has_gdp_qscale and not all(gdp_qscale_flags):
++            raise ValueError(
++                f"{attn}: mixed qscale_weight presence across GDP wq/wk/wv/wo_gate/wo projections"
++            )
++        if (quantize_mxfp8 or has_gdp_qscale) and (
++            self.config.dim % 128 != 0 or local_qkv_rows % 128 != 0 or local_o_cols % 128 != 0
++        ):
+             raise ValueError(
+                 "GDP MXFP8 quantization requires 128-aligned per-rank dimensions "
+                 f"(dim={self.config.dim}, wqkv_gate_rows={local_qkv_rows}, wo_cols={local_o_cols} "
+                 f"at TP{self.shard.world_size})"
+             )
+ 
+-        if quantize_mxfp8:
++        if has_gdp_qscale:
++            wqkv_gate: MXFP8LinearWeight | torch.Tensor = self.load_mxfp8_linear_group(
++                (f"{attn}.wq", f"{attn}.wk", f"{attn}.wv", f"{attn}.wo_gate"),
++                row_ranges=(q_range, k_range, v_range, o_range),
++                temporary=temporary,
++            )
++        elif quantize_mxfp8:
+             alloc = None if temporary else persistent_empty
+             wqkv_bf16 = self.load_bf16_linear_group(
+                 (f"{attn}.wq", f"{attn}.wk", f"{attn}.wv", f"{attn}.wo_gate"),
+                 row_ranges=(q_range, k_range, v_range, o_range),
+                 temporary=True,
+             )
+-            wqkv_gate: MXFP8LinearWeight | torch.Tensor = quantize_bf16_linear_as_mxfp8(
++            wqkv_gate = quantize_bf16_linear_as_mxfp8(
+                 wqkv_bf16, allocate=alloc, rows_per_chunk=1024
+             )
+             del wqkv_bf16
+@@ -1049,10 +1176,14 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             row_ranges=(head_range, beta_range),
+             temporary=temporary,
+         )
+-        if quantize_mxfp8:
++        if has_gdp_qscale:
++            wo: MXFP8LinearWeight | torch.Tensor = self.load_mxfp8_linear(
++                f"{attn}.wo", columns=o_range, temporary=temporary
++            )
++        elif quantize_mxfp8:
+             alloc = None if temporary else persistent_empty
+             wo_bf16 = self.load_bf16_linear(f"{attn}.wo", columns=o_range, temporary=True)
+-            wo: MXFP8LinearWeight | torch.Tensor = quantize_bf16_linear_as_mxfp8(wo_bf16, allocate=alloc, rows_per_chunk=1024)
++            wo = quantize_bf16_linear_as_mxfp8(wo_bf16, allocate=alloc, rows_per_chunk=1024)
+             del wo_bf16
+         else:
+             wo = self.load_bf16_linear(f"{attn}.wo", columns=o_range, temporary=temporary)
+@@ -1164,6 +1295,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+         prefix: str,
+         *,
+         expert_ids: Sequence[int] | None = None,
++        expert_hidden_dim: int | None = None,
+         prepare_b12x: bool = True,
+         temporary: bool = False,
+     ) -> PreparedExperts | RoutedMXFP4Weights:
+@@ -1175,20 +1307,14 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             raise ValueError("expert_ids must be nonempty")
+         count = len(ids)
+         latent = moe_cfg.expert_latent_dim
+-        inter = moe_cfg.expert_hidden_dim
+-        first, last = self.shard.partition(inter, alignment=128)
++        inter = moe_cfg.expert_hidden_dim if expert_hidden_dim is None else expert_hidden_dim
++        first, last, valid = self.config.partition_routed_experts(
++            None, self.shard, expert_hidden_dim=inter
++        )
+         local = last - first
+ 
+-        # b12x W4A8 preparation repacks logical FP4 weights and UE8M0 scales in place,
+-        # so the buffers must reside in persistent storage unless the caller marks them temporary.
+-        alloc = torch.empty if temporary else persistent_empty
+-        w1 = alloc((count, local, latent // 2), dtype=torch.uint8, device=self.device)
+-        s1 = alloc((count, local, latent // 32), dtype=torch.uint8, device=self.device)
+-        w2 = alloc((count, latent, local // 2), dtype=torch.uint8, device=self.device)
+-        s2 = alloc((count, latent, local // 32), dtype=torch.uint8, device=self.device)
+-
+-        flush_stride = 64
+-        for idx, expert in enumerate(ids):
++        # Validate per-expert source shape and dtype for all experts even when valid == 0 on this rank.
++        for expert in ids:
+             ep = f"{prefix}.experts.{expert}"
+             w1_src = self._sources[f"{ep}.w1.weight"]
+             s1_src = self._sources[f"{ep}.w1.weight_scale"]
+@@ -1201,13 +1327,43 @@ class Mistral5WeightLoader(DirectWeightLoader):
+                 or s2_src.dtype != torch.uint8 or tuple(s2_src.shape) != (latent, inter // 32)
+             ):
+                 raise ValueError(f"{ep}: unexpected MXFP4 expert geometry or dtype")
+-            self._copy(w1[idx], w1_src[first:last], numeric=not prepare_b12x)
+-            self._copy(s1[idx], s1_src[first:last], numeric=not prepare_b12x)
+-            self._copy(w2[idx], w2_src[:, first // 2 : last // 2], numeric=not prepare_b12x)
+-            self._copy(s2[idx], s2_src[:, first // 32 : last // 32], numeric=not prepare_b12x)
+-            if (idx + 1) % flush_stride == 0:
+-                self._session.flush()
+-        self._session.flush()
++
++        # b12x W4A8 preparation repacks logical FP4 weights and UE8M0 scales in place,
++        # so the buffers must reside in persistent storage unless the caller marks them temporary.
++        alloc = torch.empty if temporary else persistent_empty
++        w1 = alloc((count, local, latent // 2), dtype=torch.uint8, device=self.device)
++        s1 = alloc((count, local, latent // 32), dtype=torch.uint8, device=self.device)
++        w2 = alloc((count, latent, local // 2), dtype=torch.uint8, device=self.device)
++        s2 = alloc((count, latent, local // 32), dtype=torch.uint8, device=self.device)
++        if valid < local:
++            w1[:, valid:, :].zero_()
++            s1[:, valid:, :].fill_(127)
++            w2[:, :, valid // 2 :].zero_()
++            s2[:, :, valid // 32 :].fill_(127)
++
++        flush_stride = 64
++        if valid > 0:
++            for idx, expert in enumerate(ids):
++                ep = f"{prefix}.experts.{expert}"
++                w1_src = self._sources[f"{ep}.w1.weight"]
++                s1_src = self._sources[f"{ep}.w1.weight_scale"]
++                w2_src = self._sources[f"{ep}.w2.weight"]
++                s2_src = self._sources[f"{ep}.w2.weight_scale"]
++                self._copy(w1[idx, :valid], w1_src[first : first + valid], numeric=not prepare_b12x)
++                self._copy(s1[idx, :valid], s1_src[first : first + valid], numeric=not prepare_b12x)
++                self._copy(
++                    w2[idx, :, : valid // 2],
++                    w2_src[:, first // 2 : (first + valid) // 2],
++                    numeric=not prepare_b12x,
++                )
++                self._copy(
++                    s2[idx, :, : valid // 32],
++                    s2_src[:, first // 32 : (first + valid) // 32],
++                    numeric=not prepare_b12x,
++                )
++                if (idx + 1) % flush_stride == 0:
++                    self._session.flush()
++            self._session.flush()
+ 
+         if not prepare_b12x:
+             return RoutedMXFP4Weights(w1_weight=w1, w1_scale=s1, w2_weight=w2, w2_scale=s2)
+@@ -1254,6 +1410,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+         with_wide_residual: bool,
+         with_shortcut: bool,
+         expert_ids: Sequence[int] | None = None,
++        expert_hidden_dim: int | None = None,
+         prepare_b12x: bool = True,
+         tiered_packer: TieredExpertExtentPacker | None = None,
+         moe_layer_idx: int | None = None,
+@@ -1276,9 +1433,9 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             if self.config.moe.use_load_balancing_bias
+             else None
+         )
+-        down_proj = self.load_bf16_linear(f"{prefix}.routed_expert_down_proj", temporary=temporary)
++        down_proj = self.load_mxfp8_linear(f"{prefix}.routed_expert_down_proj", temporary=temporary)
+         latent_norm = self.load_tensor(f"{prefix}.routed_expert_norm.weight", temporary=temporary)
+-        up_proj = self.load_bf16_linear(f"{prefix}.routed_expert_up_proj", temporary=temporary)
++        up_proj = self.load_mxfp8_linear(f"{prefix}.routed_expert_up_proj", temporary=temporary)
+         shared = self.load_dense_ffn(
+             prefix,
+             subpath="shared_experts",
+@@ -1295,6 +1452,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+                 lambda: self.load_routed_experts(
+                     prefix,
+                     expert_ids=expert_ids,
++                    expert_hidden_dim=expert_hidden_dim,
+                     prepare_b12x=True,
+                     temporary=True,
+                 ),
+@@ -1304,6 +1462,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             experts = self.load_routed_experts(
+                 prefix,
+                 expert_ids=expert_ids,
++                expert_hidden_dim=expert_hidden_dim,
+                 prepare_b12x=prepare_b12x,
+                 temporary=temporary,
+             )
+@@ -1364,6 +1523,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+                     with_wide_residual=True,
+                     with_shortcut=spec.has_shortcut_moe,
+                     expert_ids=expert_ids,
++                    expert_hidden_dim=self.config.expert_hidden_dim_for_block(block_idx),
+                     prepare_b12x=prepare_b12x,
+                     tiered_packer=tiered_packer,
+                     moe_layer_idx=moe_layer_idx,
+diff --git a/tests/cli/test_models.py b/tests/cli/test_models.py
+index f1d24a3..f313aac 100644
+--- a/tests/cli/test_models.py
++++ b/tests/cli/test_models.py
+@@ -22,7 +22,7 @@ HUB = Path.home() / ".cache/huggingface/hub"
+ def test_declarations_import_without_model_dependencies():
+     result = subprocess.run(
+         [sys.executable, "-c", "import sys; from hyperflare_recipes.recipes import aliases; from ignition import planning;"
+-         " import ignition.cli.preparation; assert aliases() == ('qwen3.8-flash', 'qwen3.8-27b', 'qwen3.8-27b-qad', 'glm-5.3-flash', 'glm-5.3-flash-nvfp4', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4-flash', 'mimo-v2.6-pro-mopd', 'mimo-v2.6-flash-mopd', 'mimo-v2.6-flash-rl', 'kimi-k3-mxfp4-csf', 'kimi-k3', 'kimi-k3-dspark', 'kimi-k3.1-pro', 'step5-preview-nvfp4', 'nemotron-bolt-24gb', 'nemotron-3.5-super-vl-nvfp4', 'minimax-m3-1-flash', 'gemma-4-e2b', 'gemma-4-e4b', 'gemma-4-12b', 'gemma-4-26b-a4b', 'gemma-4-31b', 'gemma-4-e4b-nvfp4', 'gemma-4-12b-nvfp4', 'gemma-4-26b-a4b-nvfp4', 'gemma-4-31b-nvfp4', 'muse-glimmer-1.5-30b-nvfp4', 'muse-spark-open-nvfp4', 'inkling-2-mini', 'tml-d24-varloop-research', 'inkling-2-small-nvfp4', 'inkling-2-small-parallax', 'ergo', 'ergo-mxfp8', 'qwen4-35b-a3b', 'ergo-parallax', 'nemochonk-nano', 'mistral5', 'nemochonk-flash', 'mistral5-flash', 'qwen3.5-4b', 'qwen3.5-9b', 'qwen3.5-2b', 'qwen3.5-0.8b', 'dots-ocr', 'ovis-ocr3', 'nemotron-3.5-parse', 'nemotron-parse');"
++         " import ignition.cli.preparation; assert aliases() == ('qwen3.8-flash', 'qwen3.8-27b', 'qwen3.8-27b-qad', 'glm-5.3-flash', 'glm-5.3-flash-nvfp4', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4-flash', 'mimo-v2.6-pro-mopd', 'mimo-v2.6-flash-mopd', 'mimo-v2.6-flash-rl', 'kimi-k3-mxfp4-csf', 'kimi-k3', 'kimi-k3-dspark', 'kimi-k3.1-pro', 'step5-preview-nvfp4', 'nemotron-bolt-24gb', 'nemotron-3.5-super-vl-nvfp4', 'minimax-m3-1-flash', 'gemma-4-e2b', 'gemma-4-e4b', 'gemma-4-12b', 'gemma-4-26b-a4b', 'gemma-4-31b', 'gemma-4-e4b-nvfp4', 'gemma-4-12b-nvfp4', 'gemma-4-26b-a4b-nvfp4', 'gemma-4-31b-nvfp4', 'muse-glimmer-1.5-30b-nvfp4', 'muse-spark-open-nvfp4', 'inkling-2-mini', 'tml-d24-varloop-research', 'inkling-2-small-nvfp4', 'inkling-2-small-parallax', 'ergo', 'ergo-mxfp8', 'qwen4-35b-a3b', 'ergo-parallax', 'nemochonk-nano', 'mistral5', 'nemochonk-flash', 'mistral5-flash', 'nemochonk-flash-pruned-mxfp4', 'mistral5-flash-pruned-mxfp4', 'qwen3.5-4b', 'qwen3.5-9b', 'qwen3.5-2b', 'qwen3.5-0.8b', 'dots-ocr', 'ovis-ocr3', 'nemotron-3.5-parse', 'nemotron-parse');"
+          " assert not {'torch', 'transformers', 'flare_heliopause'} & set(sys.modules)"],
+         cwd=ROOT, check=False, capture_output=True, text=True)
+     assert result.returncode == 0, result.stderr
+diff --git a/tests/mistral5/test_flash_pruned_mxfp4.py b/tests/mistral5/test_flash_pruned_mxfp4.py
+new file mode 100644
+index 0000000..bc524fc
+--- /dev/null
++++ b/tests/mistral5/test_flash_pruned_mxfp4.py
+@@ -0,0 +1,742 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
++# SPDX-License-Identifier: Apache-2.0
++
++"""Pure-CPU unit tests for dead-neuron width-pruned MXFP4 + pre-quantized MXFP8 Flash support."""
++
++from __future__ import annotations
++
++from pathlib import Path
++from types import MappingProxyType, SimpleNamespace
++
++import pytest
++import torch
++
++from hyperflare_recipes.components.parallel import TensorParallelShard
++from hyperflare_recipes.parameters import TieredMoeOffloadParameters
++from hyperflare_recipes.recipes.mistral5 import bootstrap as m5_bootstrap
++from hyperflare_recipes.recipes.mistral5.config import Mistral5Config, QuantizationConfig
++from hyperflare_recipes.recipes.mistral5.recipe import (
++    GDPQuantizationParameters,
++    Mistral5Parameters,
++    RECIPE,
++    _FLASH_PRUNED_DEVICE_BYTES,
++    _FLASH_PRUNED_REPO,
++    _FLASH_PRUNED_REVISION,
++    _flash_pruned_padding_bytes,
++)
++from hyperflare_recipes.recipes.mistral5.weights import (
++    Mistral5Checkpoint,
++    Mistral5WeightLoader,
++    mxfp8_scale_exponents,
++    pack_prequantized_mxfp8_with_qscale,
++    planned_shard_shapes,
++    validate_checkpoint_inventory,
++)
++from ignition.errors import UsageError
++from ignition.parameters import ParameterContext
++from ignition.preparation.checkpoint import CheckpointError, TensorMetadata
++
++
++_PRUNED_BLOCKS = {
++    "3": [[512, 2560]],
++    "4": [[512, 5248]],
++    "5": [[512, 6144]],
++    "7": [[512, 1920]],
++    "8": [[512, 5760]],
++    "9": [[512, 1792]],
++    "11": [[512, 4224]],
++    "12": [[512, 2304]],
++    "13": [[512, 3712]],
++    "15": [[512, 3328]],
++    "16": [[512, 3072]],
++    "17": [[512, 4224]],
++    "19": [[512, 6656]],
++    "20": [[512, 6656]],
++    "21": [[512, 6272]],
++    "23": [[512, 7040]],
++}
++
++
++def _ttgai_params_dict() -> dict:
++    return {
++        "converted": {"PackMxfp4RoutedExperts": True},
++        "dim": 5632,
++        "dsa": {
++            "fp8_indexer": True,
++            "fp8_kv_cache": True,
++            "head_dim": 128,
++            "match_nope": True,
++            "n_heads": 8,
++            "norm_eps": 1e-6,
++            "rope_head_dim": 0,
++            "sharing": (
++                "off,off,off,off,off,full,off,off,off,off,off,off,full,off,off,off,off,off,off,"
++                "full,off,off,off,off,off,off,full,off,off,off,off,off,off,full,off,off,off,off,"
++                "off,off,full,off,off,off,off,off,off,full,off,off,off,off,off,off,off,off,full,"
++                "off,off,off,off,off,off,full,off,off,off,off,off,off,full,off,off,off,off,off,"
++                "off,full,off,off,off,off,off,off,full,off,off,off,off,off,off,off"
++            ),
++            "ssmax_scaling": False,
++            "topk": 2048,
++        },
++        "ffn_type": "squared_relu",
++        "gdp": {
++            "conv_kernel_size": 4,
++            "decay": {"activation": "softplus", "lower_bound": -20.0},
++            "n_qk_heads": 40,
++            "n_v_heads": 40,
++            "num_householder": 3,
++            "output_gate": "mamba2",
++            "qk_head_dim": 128,
++            "v_head_dim": 64,
++        },
++        "head_dim": 256,
++        "hidden_dim": 22528,
++        "hybrid_layer_pattern": (
++            "M-M-M*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*"
++            "EMEMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEM-M-"
++        ),
++        "layer_naming_convention": "megatron",
++        "max_position_embeddings": 1048576,
++        "moe": {
++            "expert_hidden_dim": 7168,
++            "expert_latent_dim": 1536,
++            "expert_latent_rms_norm": True,
++            "num_expert_groups": 1,
++            "num_expert_groups_per_tok": 1,
++            "num_experts": 512,
++            "num_experts_per_tok": 10,
++            "num_shared_experts": 1,
++            "expert_model_parallel": 1,
++            "expert_parallel": 1,
++            "experts_fake_quant": "mxfp4",
++            "first_k_dense_replace": 0,
++            "route_every_n": 1,
++            "renorm_strategy": "NORMALIZED_SIGMOID",
++            "routed_scale": 3.16,
++            "router_bias_space": "logit",
++            "shortcut_moe_pos1": True,
++            "use_load_balancing_bias": True,
++        },
++        "mtp": {
++            "depth": 3,
++            "dsa": {
++                "fp8_indexer": True,
++                "fp8_kv_cache": False,
++                "head_dim": 128,
++                "match_nope": True,
++                "n_heads": 8,
++                "norm_eps": 1e-6,
++                "rope_head_dim": 0,
++                "sharing": None,
++                "ssmax_scaling": False,
++                "topk": 2048,
++            },
++            "is_moe": True,
++            "n_layers": 1,
++            "nope": "nope",
++            "norm_strategy": "megatron",
++            "target_activation_layers": "-1",
++        },
++        "mxfp4_pruned_experts": {"blocks": _PRUNED_BLOCKS, "format": "ml5_mxfp4_pruned_v1"},
++        "n_heads": 32,
++        "n_kv_heads": 1,
++        "n_layers": 92,
++        "nope": "nope",
++        "norm_eps": 1e-5,
++        "quantization": {
++            "block_size_in": 32,
++            "block_size_out": 1,
++            "qformat_weight": "fp8_e4m3",
++            "qscheme_weight": "BLOCK",
++            "quantize_indexer_q_projection": False,
++            "use_ue8m0_for_qscales": True,
++        },
++        "residual": {
++            "wide_residual": {
++                "num_residuals": 3,
++                "retention": {"init": 0.999, "max_forget": 0.1},
++                "wide_embedding": False,
++                "write_init_scale": 0.01,
++            }
++        },
++        "rope_theta": 10000.0,
++        "squared_relu_tanh_clamp_scale": 16.0,
++        "tied_embeddings": False,
++        "unemb_logits_in_fp32": True,
++        "vision_encoder": {
++            "adapter_bias": False,
++            "add_pre_mm_projector_layer_norm": True,
++            "hidden_size": 2048,
++            "image_break_token_id": 12,
++            "image_end_token_id": 13,
++            "image_size": 1540,
++            "image_token_id": 10,
++            "intermediate_size": 6144,
++            "max_image_size": 1540,
++            "mm_projector_id": "patch_merge",
++            "num_attention_heads": 16,
++            "num_channels": 3,
++            "num_hidden_layers": 30,
++            "patch_size": 14,
++            "projector_gelu_tanh_approximate": True,
++            "rope_theta": 10000.0,
++            "spatial_merge_size": 2,
++        },
++        "vocab_size": 262144,
++    }
++
++
++def test_parse_ttgai_config_and_pruned_widths() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    assert cfg.quantization is not None
++    assert cfg.quantization.qformat_act == "fp8_e4m3"
++    assert cfg.quantization.qscheme_act == "BLOCK"
++    assert cfg.quantization.qdynamic_act is True
++    assert cfg.quantization.quantize_indexer_q_projection is False
++    assert len(cfg.pruned_expert_hidden_dims) == 16
++    assert cfg.expert_hidden_dim_for_block(3) == 2560
++    assert cfg.expert_hidden_dim_for_block(9) == 1792
++    assert cfg.expert_hidden_dim_for_block(23) == 7040
++    # Late MoE block (e.g., block 24 = L42) stays untouched at 7168.
++    assert cfg.expert_hidden_dim_for_block(24) == 7168
++    assert cfg.expert_hidden_dim_for_block(None) == 7168
++
++
++def test_invalid_pruned_config_rejected() -> None:
++    bad = _ttgai_params_dict()
++    bad["mxfp4_pruned_experts"] = {"format": "wrong_v0", "blocks": {"3": [[512, 2560]]}}
++    with pytest.raises(ValueError, match="format"):
++        Mistral5Config.from_dict(bad)
++
++    bad2 = _ttgai_params_dict()
++    bad2["mxfp4_pruned_experts"] = {"format": "ml5_mxfp4_pruned_v1", "blocks": {"0": [[512, 2560]]}}
++    with pytest.raises(ValueError, match="trunk MoE block"):
++        Mistral5Config.from_dict(bad2)
++
++    bad3 = _ttgai_params_dict()
++    bad3["mxfp4_pruned_experts"] = {"format": "ml5_mxfp4_pruned_v1", "blocks": {"3": [[512, 2500]]}}
++    with pytest.raises(ValueError, match="multiple of 128"):
++        Mistral5Config.from_dict(bad3)
++
++
++def test_tp_partition_coverage_all_16_pruned_widths() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    tp2_r0 = TensorParallelShard(0, 2)
++    tp2_r1 = TensorParallelShard(1, 2)
++    for raw_bid, buckets in _PRUNED_BLOCKS.items():
++        bid = int(raw_bid)
++        inter = buckets[0][1]
++        assert cfg.local_expert_intermediate_for_block(bid, TensorParallelShard(0, 1)) == -(-inter // 256) * 256
++        covered: list[tuple[int, int]] = []
++        for shard in (tp2_r0, tp2_r1):
++            first, last, valid = cfg.partition_routed_experts(bid, shard)
++            local = last - first
++            assert local % 256 == 0
++            assert local == cfg.local_expert_intermediate_for_block(bid, shard)
++            assert valid % 32 == 0
++            assert valid > 0
++            covered.append((first, first + valid))
++        assert covered[0][0] == 0
++        assert covered[0][1] == covered[1][0]
++        assert covered[1][1] == inter
++        shapes = planned_shard_shapes(cfg, tp2_r0, block_idx=bid)
++        assert shapes["moe.experts.w1_weight"][1] == cfg.local_expert_intermediate_for_block(bid, tp2_r0)
++        assert shapes["moe.experts.w2_weight"][2] == cfg.local_expert_intermediate_for_block(bid, tp2_r0) // 2
++
++
++def test_validate_inventory_accepts_prequantized_mxfp8_and_rejects_bad_extra() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    expected = cfg.expected_checkpoint_tensors(include_mtp=True, include_vision=True)
++    # Spot-check pruned expert shape in expected inventory (block 3 -> L05 = 2560, block 24 -> L42 = 7168).
++    assert expected["layers.5.experts.0.w1.weight"] == ("U8", (2560, 768))
++    assert expected["layers.5.experts.0.w2.weight"] == ("U8", (1536, 1280))
++    assert expected["layers.42.experts.0.w1.weight"] == ("U8", (7168, 768))
++    assert expected["mtp_layers.0.experts.0.w1.weight"] == ("U8", (7168, 768))
++
++    tensors: dict[str, TensorMetadata] = {}
++    for name, (dtype, shape) in expected.items():
++        if name in (
++            "layers.5.shared_experts.w1.weight",
++            "mtp_linear.weight",
++        ):
++            tensors[name] = TensorMetadata(name=name, shard="s.safetensors", dtype="F8_E4M3", shape=shape, offset=0, nbytes=1)
++        else:
++            tensors[name] = TensorMetadata(name=name, shard="s.safetensors", dtype=dtype, shape=shape, offset=0, nbytes=1)
++
++    # Add pre-quantized GDP wq + marker w_decay + latent down_proj scale
++    tensors["layers.0.attention.wq.weight"] = TensorMetadata(
++        name="layers.0.attention.wq.weight", shard="s.safetensors", dtype="F8_E4M3", shape=(5120, 5632), offset=0, nbytes=1
++    )
++    tensors["layers.0.attention.wq.qscale_weight"] = TensorMetadata(
++        name="layers.0.attention.wq.qscale_weight", shard="s.safetensors", dtype="F32", shape=(5120, 176), offset=0, nbytes=1
++    )
++    tensors["layers.0.attention.w_decay.qscale_weight"] = TensorMetadata(
++        name="layers.0.attention.w_decay.qscale_weight", shard="s.safetensors", dtype="F32", shape=(40, 176), offset=0, nbytes=1
++    )
++    tensors["layers.5.routed_expert_down_proj.weight"] = TensorMetadata(
++        name="layers.5.routed_expert_down_proj.weight", shard="s.safetensors", dtype="F8_E4M3", shape=(1536, 5632), offset=0, nbytes=1
++    )
++    tensors["layers.5.routed_expert_down_proj.qscale_weight"] = TensorMetadata(
++        name="layers.5.routed_expert_down_proj.qscale_weight", shard="s.safetensors", dtype="F32", shape=(1536, 176), offset=0, nbytes=1
++    )
++
++    manifest = Mistral5Checkpoint(snapshot=Path("/tmp/fake"), tensors=MappingProxyType(tensors), shards=(), config=cfg)
++    counts = validate_checkpoint_inventory(manifest, include_mtp=True, include_vision=True)
++    assert counts["total"] == len(tensors)
++
++    # Unknown extra tensor must still fail closed.
++    bad_tensors = dict(tensors)
++    bad_tensors["layers.0.mystery.weight"] = TensorMetadata(
++        name="layers.0.mystery.weight", shard="s.safetensors", dtype="BF16", shape=(16,), offset=0, nbytes=1
++    )
++    bad_manifest = Mistral5Checkpoint(snapshot=Path("/tmp/fake"), tensors=MappingProxyType(bad_tensors), shards=(), config=cfg)
++    with pytest.raises(CheckpointError, match="extra=1"):
++        validate_checkpoint_inventory(bad_manifest, include_mtp=True, include_vision=True)
++
++    # F8_E4M3 without matching qscale_weight must fail closed.
++    bad_tensors2 = dict(tensors)
++    bad_tensors2["layers.5.gate.weight"] = TensorMetadata(
++        name="layers.5.gate.weight", shard="s.safetensors", dtype="F8_E4M3", shape=(512, 5632), offset=0, nbytes=1
++    )
++    bad_manifest2 = Mistral5Checkpoint(snapshot=Path("/tmp/fake"), tensors=MappingProxyType(bad_tensors2), shards=(), config=cfg)
++    with pytest.raises(CheckpointError, match="layers.5.gate.weight"):
++        validate_checkpoint_inventory(bad_manifest2, include_mtp=True, include_vision=True)
++
++
++def test_mxfp8_scale_exponents_validation_cpu() -> None:
++    valid = torch.tensor([[1.0, 0.5, 2.0, 2.0**-15]], dtype=torch.float32)
++    exp = mxfp8_scale_exponents(valid, validate=True)
++    assert exp.dtype == torch.uint8
++    assert exp.tolist() == [[127, 126, 128, 112]]
++
++    with pytest.raises(ValueError, match="powers of two"):
++        mxfp8_scale_exponents(torch.tensor([[1.5]], dtype=torch.float32), validate=True)
++
++    with pytest.raises(ValueError, match="outside normal E8M0 range"):
++        mxfp8_scale_exponents(torch.tensor([[0.0]], dtype=torch.float32), validate=True)
++
++
++def test_load_routed_experts_padded_slice_cpu() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    inter = 5248  # block 4 (odd multiple of 128 -> TP2 pads rank 1 tail)
++    latent = 1536
++    w1_0 = torch.randint(1, 255, (inter, latent // 2), dtype=torch.uint8)
++    s1_0 = torch.full((inter, latent // 32), 120, dtype=torch.uint8)
++    w2_0 = torch.randint(1, 255, (latent, inter // 2), dtype=torch.uint8)
++    s2_0 = torch.full((latent, inter // 32), 121, dtype=torch.uint8)
++
++    class _FakeSession:
++        def flush(self) -> None:
++            pass
++
++    for rank in (0, 1):
++        loader = object.__new__(Mistral5WeightLoader)
++        loader.config = cfg
++        loader.shard = TensorParallelShard(rank, 2)
++        loader.device = torch.device("cpu")
++        loader._session = _FakeSession()
++        loader._open = True
++        loader._sources = {
++            "layers.7.experts.0.w1.weight": w1_0,
++            "layers.7.experts.0.w1.weight_scale": s1_0,
++            "layers.7.experts.0.w2.weight": w2_0,
++            "layers.7.experts.0.w2.weight_scale": s2_0,
++        }
++        loader._copy = lambda dst, src, numeric=True: dst.copy_(src)
++        loader._require_open = lambda: None
++        out = loader.load_routed_experts(
++            "layers.7", expert_ids=[0], expert_hidden_dim=inter, prepare_b12x=False, temporary=True
++        )
++        assert tuple(out.w1_weight.shape) == (1, 2816, latent // 2)
++        assert tuple(out.w2_weight.shape) == (1, latent, 1408)
++        if rank == 0:
++            assert torch.equal(out.w1_weight[0], w1_0[:2816])
++            assert torch.equal(out.w2_weight[0], w2_0[:, :1408])
++        else:
++            valid = inter - 2816
++            assert valid == 2432
++            assert torch.equal(out.w1_weight[0, :valid], w1_0[2816:])
++            assert torch.equal(out.w1_weight[0, valid:], torch.zeros_like(out.w1_weight[0, valid:]))
++            assert torch.all(out.w1_scale[0, valid:] == 127)
++            assert torch.equal(out.w2_weight[0, :, : valid // 2], w2_0[:, 1408:])
++            assert torch.equal(out.w2_weight[0, :, valid // 2 :], torch.zeros_like(out.w2_weight[0, :, valid // 2 :]))
++            assert torch.all(out.w2_scale[0, :, valid // 32 :] == 127)
++
++
++def test_recipe_checkpoint_registration_and_no_double_subtract() -> None:
++    ckpts = {c.alias: c for c in RECIPE.checkpoints}
++    assert "nemochonk-flash-pruned-mxfp4" in ckpts
++    assert "mistral5-flash-pruned-mxfp4" in ckpts
++    ckpt = ckpts["nemochonk-flash-pruned-mxfp4"]
++    assert ckpt.repository == _FLASH_PRUNED_REPO
++    assert ckpt.revision == _FLASH_PRUNED_REVISION
++    assert ckpt.device_bytes == _FLASH_PRUNED_DEVICE_BYTES
++
++    gpu = SimpleNamespace(name="NVIDIA GB10", total_bytes=123 << 30, capability=(12, 1), integrated=True)
++    for world, expected_pad in ((1, 855_638_016), (2, 1_390_411_776), (4, 1_657_798_656)):
++        ctx = ParameterContext(recipe=RECIPE, checkpoint=ckpt, world_size=world, gpus=(gpu,) * world)
++        base_bytes = ckpt.device_bytes // world
++        assert _flash_pruned_padding_bytes(world) == expected_pad
++        p_plain = Mistral5Parameters()
++        p_flags = Mistral5Parameters(
++            gdp_quantization=GDPQuantizationParameters(gdp_quantization="mxfp8"),
++        )
++        assert p_plain.adjust_weights_bytes(base_bytes, ctx) == base_bytes + expected_pad
++        assert p_flags.adjust_weights_bytes(base_bytes, ctx) == base_bytes + expected_pad
++
++
++def test_quantization_config_validates_activation_fields() -> None:
++    base = _ttgai_params_dict()["quantization"]
++    for override in (
++        {"qscheme_act": "PER_TENSOR"},
++        {"qformat_act": "fp8_e5m2"},
++        {"qdynamic_act": False},
++    ):
++        raw = {**base, **override}
++        with pytest.raises(ValueError, match="Unsupported Mistral 5 linear quantization"):
++            QuantizationConfig.from_dict(raw)
++
++
++def test_validate_inventory_rejects_fp8_on_marker_and_vision_layers() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    expected = cfg.expected_checkpoint_tensors(include_mtp=True, include_vision=True)
++
++    def _make_manifest(tensors: dict[str, tuple[str, tuple[int, ...]]]) -> Mistral5Checkpoint:
++        meta = {
++            k: TensorMetadata(name=k, shard="s.safetensors", dtype=v[0], shape=v[1], offset=0, nbytes=1)
++            for k, v in tensors.items()
++        }
++        return Mistral5Checkpoint(
++            snapshot=Path("/tmp/fake"),
++            config=cfg,
++            tensors=MappingProxyType(meta),
++            shards=(),
++        )
++
++    # Marker-only w_decay.qscale_weight accepts BF16 w_decay.weight, rejects F8_E4M3.
++    t_marker = dict(expected)
++    decay_w = "layers.0.attention.w_decay.weight"
++    decay_s = "layers.0.attention.w_decay.qscale_weight"
++    t_marker[decay_s] = ("F32", (t_marker[decay_w][1][0], t_marker[decay_w][1][1] // 32))
++    validate_checkpoint_inventory(_make_manifest(t_marker), include_mtp=True, include_vision=True)
++    t_marker[decay_w] = ("F8_E4M3", t_marker[decay_w][1])
++    with pytest.raises(CheckpointError, match="dtype/shape mismatch"):
++        validate_checkpoint_inventory(_make_manifest(t_marker), include_mtp=True, include_vision=True)
++
++    # Vision attention layers must never accept optional qscale_weight or F8_E4M3.
++    vis_w = next(k for k in expected if k.startswith("vision_encoder.") and k.endswith(".attention.wq.weight"))
++    vis_s = vis_w[: -len(".weight")] + ".qscale_weight"
++    t_vis = dict(expected)
++    t_vis[vis_s] = ("F32", (t_vis[vis_w][1][0], t_vis[vis_w][1][1] // 32))
++    t_vis[vis_w] = ("F8_E4M3", t_vis[vis_w][1])
++    with pytest.raises(CheckpointError, match="extra="):
++        validate_checkpoint_inventory(_make_manifest(t_vis), include_mtp=True, include_vision=True)
++
++
++def test_load_routed_experts_validates_all_experts_when_valid_is_zero() -> None:
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    inter = 2304  # block 12: TP4 rank 3 owns [2304, 3072) -> valid == 0
++    latent = 1536
++
++    class _FakeSession:
++        def flush(self) -> None:
++            pass
++
++    loader = object.__new__(Mistral5WeightLoader)
++    loader.config = cfg
++    loader.shard = TensorParallelShard(3, 4)
++    loader.device = torch.device("cpu")
++    loader._session = _FakeSession()
++    loader._open = True
++    loader._sources = {
++        "layers.18.experts.0.w1.weight": torch.zeros((inter, latent // 2), dtype=torch.float16),  # wrong dtype
++        "layers.18.experts.0.w1.weight_scale": torch.zeros((inter, latent // 32), dtype=torch.uint8),
++        "layers.18.experts.0.w2.weight": torch.zeros((latent, inter // 2), dtype=torch.uint8),
++        "layers.18.experts.0.w2.weight_scale": torch.zeros((latent, inter // 32), dtype=torch.uint8),
++    }
++    loader._copy = lambda dst, src, numeric=True: dst.copy_(src)
++    loader._require_open = lambda: None
++    with pytest.raises(ValueError, match="unexpected MXFP4 expert geometry or dtype"):
++        loader.load_routed_experts(
++            "layers.18", expert_ids=[0], expert_hidden_dim=inter, prepare_b12x=False, temporary=True
++        )
++
++
++def test_offload_and_tp8_rejected_for_pruned_flash() -> None:
++    ckpts = {c.alias: c for c in RECIPE.checkpoints}
++    ckpt = ckpts["nemochonk-flash-pruned-mxfp4"]
++    gpu = SimpleNamespace(name="RTX PRO 6000", total_bytes=96 << 30, capability=(12, 0), integrated=False)
++    p = Mistral5Parameters()
++    assert p.filter_world_sizes((1, 2, 4, 8), ParameterContext(recipe=RECIPE, checkpoint=ckpt, gpus=(gpu,) * 4)) == (4,)
++
++    with pytest.raises(UsageError, match="128-aligned"):
++        p.validate(ParameterContext(recipe=RECIPE, checkpoint=ckpt, world_size=8, gpus=(gpu,) * 8))
++
++    p_offload = Mistral5Parameters(tiered_moe_offload=TieredMoeOffloadParameters(enabled=True))
++    with pytest.raises(UsageError, match="offload"):
++        p_offload.validate(ParameterContext(recipe=RECIPE, checkpoint=ckpt, world_size=4, gpus=(gpu,) * 4))
++
++    p_extents = Mistral5Parameters(tiered_moe_offload=TieredMoeOffloadParameters(extents_dir="/tmp/extents"))
++    with pytest.raises(UsageError, match="offload"):
++        p_extents.validate(ParameterContext(recipe=RECIPE, checkpoint=ckpt, world_size=4, gpus=(gpu,) * 4))
++
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    fake_boot_cfg = SimpleNamespace(tiered_moe_offload=TieredMoeOffloadParameters(enabled=True), mtp=True)
++    fake_manifest = SimpleNamespace(config=cfg)
++    with pytest.raises(ValueError, match="heterogeneous-width"):
++        m5_bootstrap._configure_tiered_moe(
++            fake_boot_cfg,
++            fake_manifest,
++            shard=TensorParallelShard(0, 4),
++            group=None,
++            is_low_vram_discrete=False,
++        )
++
++
++def test_load_mxfp8_linear_group_fp8_mixed_dtype_and_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
++    import b12x.gemm.blockscaled as blockscaled
++    import hyperflare_recipes.recipes.mistral5.weights as m5_weights
++
++    alloc_calls: list[tuple[tuple[int, ...], torch.dtype]] = []
++
++    def _fake_alloc(shape, *, dtype, device):
++        alloc_calls.append((tuple(shape), dtype))
++        return torch.empty(shape, dtype=dtype, device=device)
++
++    def _fake_pack(qweight, e8m0, *, recipe, allocate, retain_scale_rows):
++        return SimpleNamespace(
++            weight=SimpleNamespace(values=qweight, scale_rows=e8m0 if retain_scale_rows else None, scale_mma=e8m0)
++        )
++
++    monkeypatch.setattr(blockscaled, "pack_weight", _fake_pack)
++    monkeypatch.setattr(m5_weights, "persistent_empty", _fake_alloc)
++    monkeypatch.setattr(m5_weights, "record_numeric_tensor", lambda _t: None)
++
++    class _FakeSession:
++        def flush(self) -> None:
++            pass
++
++    loader = object.__new__(Mistral5WeightLoader)
++    loader.config = Mistral5Config.from_dict(_ttgai_params_dict())
++    loader.shard = TensorParallelShard(0, 2)
++    loader.device = torch.device("cpu")
++    loader._session = _FakeSession()
++    loader._open = True
++    loader._copy = lambda dst, src, numeric=True: dst.copy_(src)
++    loader._require_open = lambda: None
++    loader.validate_scales = True
++    loader._sources = {
++        "layers.0.attention.wq.weight": torch.ones((16, 160), dtype=torch.float8_e4m3fn),
++        "layers.0.attention.wq.qscale_weight": torch.ones((16, 5), dtype=torch.float32),
++        "layers.0.attention.wk.weight": torch.ones((16, 160), dtype=torch.bfloat16),
++        "layers.0.attention.wk.qscale_weight": torch.ones((16, 5), dtype=torch.float32),
++    }
++    with pytest.raises(ValueError, match="Mixed source dtypes"):
++        loader.load_mxfp8_linear_group(("layers.0.attention.wq", "layers.0.attention.wk"))
++
++    # Non-128-aligned cols must NOT allocate staging via persistent_empty.
++    loader._sources["layers.0.attention.wk.weight"] = torch.ones((16, 160), dtype=torch.float8_e4m3fn)
++    monkeypatch.setattr(
++        torch.Tensor,
++        "is_cuda",
++        property(lambda self: True),
++        raising=False,
++    )
++    packed = pack_prequantized_mxfp8_with_qscale(
++        loader._sources["layers.0.attention.wq.weight"],
++        loader._sources["layers.0.attention.wq.qscale_weight"],
++        allocate=_fake_alloc,
++        retain_scale_rows=False,
++    )
++    assert alloc_calls == []
++    assert packed.weight.values.dtype == torch.float8_e4m3fn
++
++    # Non-finite FP8 weight is rejected when validate_scales=True.
++    bad_w = torch.full((16, 128), float("nan"), dtype=torch.bfloat16).to(torch.float8_e4m3fn)
++    with pytest.raises(ValueError, match="non-finite"):
++        pack_prequantized_mxfp8_with_qscale(
++            bad_w,
++            torch.ones((16, 4), dtype=torch.float32),
++            allocate=_fake_alloc,
++            retain_scale_rows=False,
++        )
++
++
++def test_baseline_flash_tp8_preserves_exact_896_sharding() -> None:
++    raw = _ttgai_params_dict()
++    raw.pop("mxfp4_pruned_experts", None)
++    raw.pop("quantization", None)
++    base_cfg = Mistral5Config.from_dict(raw)
++    assert not base_cfg.pruned_expert_hidden_dims
++    for rank in range(8):
++        first, last, valid = base_cfg.partition_routed_experts(None, TensorParallelShard(rank, 8))
++        assert last - first == 896
++        assert valid == 896
++        assert first == rank * 896
++
++
++def test_load_mxfp8_linear_group_fp8_success_and_load_gdp_guards(monkeypatch: pytest.MonkeyPatch) -> None:
++    import b12x.gemm.blockscaled as blockscaled
++    import hyperflare_recipes.recipes.mistral5.weights as m5_weights
++
++    alloc_calls: list[tuple[tuple[int, ...], torch.dtype]] = []
++    pack_calls: list[dict[str, object]] = []
++
++    def _fake_alloc(shape, *, dtype, device):
++        alloc_calls.append((tuple(shape), dtype))
++        return torch.empty(shape, dtype=dtype, device=device)
++
++    def _fake_pack(qweight, e8m0, *, recipe, allocate, retain_scale_rows):
++        pack_calls.append(
++            {
++                "shape": tuple(qweight.shape),
++                "dtype": qweight.dtype,
++                "recipe": recipe,
++                "retain_scale_rows": retain_scale_rows,
++            }
++        )
++        return SimpleNamespace(
++            weight=SimpleNamespace(values=qweight, scale_rows=e8m0 if retain_scale_rows else None, scale_mma=e8m0)
++        )
++
++    monkeypatch.setattr(blockscaled, "pack_weight", _fake_pack)
++    monkeypatch.setattr(m5_weights, "persistent_empty", _fake_alloc)
++    monkeypatch.setattr(m5_weights, "record_numeric_tensor", lambda _t: None)
++    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True), raising=False)
++
++    loader = object.__new__(Mistral5WeightLoader)
++    loader.config = Mistral5Config.from_dict(_ttgai_params_dict())
++    loader.shard = TensorParallelShard(0, 2)
++    loader.device = torch.device("cpu")
++    loader._session = SimpleNamespace(flush=lambda: None)
++    loader._open = True
++    loader._copy = lambda dst, src, numeric=True: dst.copy_(src)
++    loader._require_open = lambda: None
++    loader.validate_scales = True
++
++    # 1. Real entry-point FP8_E4M3 success path for both cols%128==0 and cols%128!=0.
++    for cols in (128, 160):
++        alloc_calls.clear()
++        pack_calls.clear()
++        loader._sources = {
++            "p.wq.weight": torch.ones((16, cols), dtype=torch.float8_e4m3fn),
++            "p.wq.qscale_weight": torch.ones((16, cols // 32), dtype=torch.float32),
++            "p.wk.weight": torch.ones((16, cols), dtype=torch.float8_e4m3fn),
++            "p.wk.qscale_weight": torch.ones((16, cols // 32), dtype=torch.float32),
++        }
++        out = loader.load_mxfp8_linear_group(("p.wq", "p.wk"), temporary=False)
++        assert out.weight.values.dtype == torch.float8_e4m3fn
++        assert len(pack_calls) == 1
++        assert pack_calls[0]["shape"] == (32, cols)
++        if cols % 128 == 0:
++            assert (32, cols) in [(s, d)[0] for s, d in alloc_calls]
++        else:
++            assert alloc_calls == []
++
++    # 2. load_gdp rejects mixed qscale presence and non-128-aligned TP8.
++    gdp = loader.config.gdp
++    dim = loader.config.dim
++    attn = "layers.0.attention"
++    loader._sources = {
++        f"{attn}.wq.weight": torch.ones((gdp.q_dim, dim), dtype=torch.float8_e4m3fn),
++        f"{attn}.wq.qscale_weight": torch.ones((gdp.q_dim, dim // 32), dtype=torch.float32),
++        f"{attn}.wk.weight": torch.ones((gdp.k_dim, dim), dtype=torch.float8_e4m3fn),
++        f"{attn}.wv.weight": torch.ones((gdp.v_dim, dim), dtype=torch.float8_e4m3fn),
++        f"{attn}.wo_gate.weight": torch.ones((gdp.output_dim, dim), dtype=torch.float8_e4m3fn),
++        f"{attn}.wo.weight": torch.ones((dim, gdp.output_dim), dtype=torch.float8_e4m3fn),
++    }
++    with pytest.raises(ValueError, match="mixed qscale_weight"):
++        loader.load_gdp("layers.0")
++
++    loader._sources.update(
++        {
++            f"{attn}.wk.qscale_weight": torch.ones((gdp.k_dim, dim // 32), dtype=torch.float32),
++            f"{attn}.wv.qscale_weight": torch.ones((gdp.v_dim, dim // 32), dtype=torch.float32),
++            f"{attn}.wo_gate.qscale_weight": torch.ones((gdp.output_dim, dim // 32), dtype=torch.float32),
++            f"{attn}.wo.qscale_weight": torch.ones((dim, gdp.output_dim // 32), dtype=torch.float32),
++        }
++    )
++    loader.shard = TensorParallelShard(0, 8)
++    with pytest.raises(ValueError, match="128-aligned"):
++        loader.load_gdp("layers.0")
++
++
++@pytest.mark.skipif(
++    not (torch.cuda.is_available() and __import__("os").environ.get("FLARE_RUN_CUDA_TESTS") == "1"),
++    reason="requires CUDA and FLARE_RUN_CUDA_TESTS=1",
++)
++def test_prequantized_mxfp8_and_pruned_routed_experts_cuda_parity() -> None:
++    from b12x.quantization.mxfp8 import dequantize_mxfp8_rows_torch
++    from hyperflare_recipes.recipes.mistral5.reference import dequantize_mxfp8_weight_ref
++
++    torch.manual_seed(0)
++    w_bf16 = torch.randn((128, 256), dtype=torch.bfloat16, device="cuda") * 0.5
++    exps = torch.randint(-3, 4, (128, 8), dtype=torch.int32, device="cuda")
++    qscale = torch.pow(2.0, exps.float())
++    w_fp8 = w_bf16.to(torch.float8_e4m3fn)
++    packed = pack_prequantized_mxfp8_with_qscale(w_fp8, qscale, allocate=None, retain_scale_rows=True)
++    deq = dequantize_mxfp8_rows_torch(packed.weight.values, packed.weight.scale_rows)
++    ref = dequantize_mxfp8_weight_ref(w_fp8, qscale)
++    assert torch.allclose(deq.float(), ref, atol=1e-4, rtol=1e-4)
++
++    # Padded width including valid == 0 (TP4 block 12 rank 3: layers.18, inter=2304 -> local=768).
++    cfg = Mistral5Config.from_dict(_ttgai_params_dict())
++    loader = object.__new__(Mistral5WeightLoader)
++    loader.config = cfg
++    loader.shard = TensorParallelShard(3, 4)
++    loader.device = torch.device("cuda")
++    loader._session = SimpleNamespace(flush=lambda: None)
++    loader._open = True
++    loader._copy = lambda dst, src, numeric=True: dst.copy_(src)
++    loader._require_open = lambda: None
++    inter, latent = 2304, 1536
++    loader._sources = {
++        "layers.18.experts.0.w1.weight": torch.zeros((inter, latent // 2), dtype=torch.uint8),
++        "layers.18.experts.0.w1.weight_scale": torch.full((inter, latent // 32), 127, dtype=torch.uint8),
++        "layers.18.experts.0.w2.weight": torch.zeros((latent, inter // 2), dtype=torch.uint8),
++        "layers.18.experts.0.w2.weight_scale": torch.full((latent, inter // 32), 127, dtype=torch.uint8),
++    }
++    first, last, valid = cfg.partition_routed_experts(12, TensorParallelShard(3, 4), expert_hidden_dim=inter)
++    assert valid == 0 and (last - first) == 768
++    prepared = loader.load_routed_experts(
++        "layers.18",
++        expert_ids=[0],
++        expert_hidden_dim=inter,
++        prepare_b12x=True,
++        temporary=True,
++    )
++    assert prepared is not None
++
++    # Non-zero partial tail (TP2 block 4 rank 1: inter=5248 -> local=2816, valid=2432).
++    inter_p = 5248
++    loader.shard = TensorParallelShard(1, 2)
++    w1 = torch.randint(0, 256, (inter_p, latent // 2), dtype=torch.uint8)
++    s1 = torch.randint(120, 132, (inter_p, latent // 32), dtype=torch.uint8)
++    w2 = torch.randint(0, 256, (latent, inter_p // 2), dtype=torch.uint8)
++    s2 = torch.randint(120, 132, (latent, inter_p // 32), dtype=torch.uint8)
++    loader._sources = {
++        "layers.6.experts.0.w1.weight": w1,
++        "layers.6.experts.0.w1.weight_scale": s1,
++        "layers.6.experts.0.w2.weight": w2,
++        "layers.6.experts.0.w2.weight_scale": s2,
++    }
++    first_p, last_p, valid_p = cfg.partition_routed_experts(4, TensorParallelShard(1, 2), expert_hidden_dim=inter_p)
++    assert valid_p == 2432 and (last_p - first_p) == 2816
++    raw_p = loader.load_routed_experts(
++        "layers.6",
++        expert_ids=[0],
++        expert_hidden_dim=inter_p,
++        prepare_b12x=False,
++        temporary=True,
++    )
++    assert torch.equal(raw_p.w1_weight[0, valid_p:].cpu(), torch.zeros_like(raw_p.w1_weight[0, valid_p:].cpu()))
++    assert torch.all(raw_p.w1_scale[0, valid_p:].cpu() == 127)
++    prepared_p = loader.load_routed_experts(
++        "layers.6",
++        expert_ids=[0],
++        expert_hidden_dim=inter_p,
++        prepare_b12x=True,
++        temporary=True,
++    )
++    assert prepared_p is not None
+diff --git a/tests/mistral5/test_flash_variant.py b/tests/mistral5/test_flash_variant.py
+index efe6795..8a23caa 100644
+--- a/tests/mistral5/test_flash_variant.py
++++ b/tests/mistral5/test_flash_variant.py
+@@ -337,7 +337,7 @@ def test_flash_params_config_blocks_and_tp_shards_cpu() -> None:
+         shapes = planned_shard_shapes(cfg, shard)
+         assert shapes["sparse_mqa.wo"] == (5632, (32 // world_size) * 256)
+         assert shapes["gdp.A_log"] == (40 // world_size,)
+-        assert shapes["moe.experts.w1_weight"] == (512, 7168 // world_size, 1536 // 2)
++        assert shapes["moe.experts.w1_weight"] == (512, cfg.local_expert_intermediate_for_block(None, shard), 1536 // 2)
+         assert shapes["dense_ffn.w1"] == (22528 // world_size, 5632)
+ 
+     resolved = resolve_recipe("nemochonk-flash")

@@ -1,0 +1,26 @@
+[Unit]
+Description=Hyperflare LLM cluster rank 1 (mistral5-flash-pruned)
+After=network-online.target nvidia-gpu-clock-cap.service
+Wants=network-online.target nvidia-gpu-clock-cap.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=flare
+Group=flare
+WorkingDirectory=/var/lib/flare
+Environment=HOME=/var/lib/flare
+Environment=XDG_CACHE_HOME=/var/cache
+Environment=FLARE_CACHE_DIR=/var/cache/flare-flash-pruned
+Environment=FLARE_CONFIG_DIR=/var/cache/flare-flash-pruned/config
+Environment=FLARE_ALLOW_GREEDY=1
+Environment=CUDA_DEVICE_MAX_CONNECTIONS=32
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+ExecStart=/usr/bin/taskset -c 5-9,15-19 /opt/flare/bin/flare-flash --config /var/cache/flare-flash-pruned/config/config.toml run --rank 1 --rendezvous 192.168.100.10:29500 --gpus 0 --memory-limit -3G --kv-cache-limit 3145728 --dangerously-accept-publisher local-development --dangerously-approve-key <APPROVAL_KEY>
+Restart=always
+RestartSec=5
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

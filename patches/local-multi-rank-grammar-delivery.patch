@@ -1,0 +1,19 @@
+commit 37db776c9c6bb8f8c9ab72bebd43a4dd2840cfac
+Author: nepenth <16943149+nepenth@users.noreply.github.com>
+Date:   Tue Dec 22 12:25:54 2026 -0500
+
+    local(flash-v32): enable multi-rank grammar_delivery (paired with #1223; never push upstream)
+
+diff --git a/hyperflare_recipes/components/grammar_delivery.py b/hyperflare_recipes/components/grammar_delivery.py
+index 0feaf51..ca5515d 100644
+--- a/hyperflare_recipes/components/grammar_delivery.py
++++ b/hyperflare_recipes/components/grammar_delivery.py
+@@ -53,7 +53,7 @@ def grammar_delivery_enabled(*, shard=None) -> bool:
+     (multi-rank and cluster topologies reject it at load time and retain
+     synchronous grammar delivery).
+     """
+-    return shard is None or shard.world_size <= 1
++    return True
+ 
+ 
+ def attach_recipe_grammar_delivery(

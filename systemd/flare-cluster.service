@@ -1,0 +1,28 @@
+[Unit]
+Description=Hyperflare LLM cluster rank 0 (mistral5-flash-pruned -> spark-llm)
+After=network-online.target nvidia-gpu-clock-cap.service
+Wants=network-online.target nvidia-gpu-clock-cap.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=flare
+Group=flare
+WorkingDirectory=/var/lib/flare
+Environment=HOME=/var/lib/flare
+Environment=XDG_CACHE_HOME=/var/cache
+Environment=FLARE_CACHE_DIR=/var/cache/flare-flash-pruned
+Environment=FLARE_CONFIG_DIR=/var/cache/flare-flash-pruned/config
+Environment=FLARE_ALLOW_GREEDY=1
+Environment=CUDA_DEVICE_MAX_CONNECTIONS=32
+Environment=FLARE_MAX_IMAGE_SIZE=868
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+ExecStart=/usr/bin/taskset -c 5-9,15-19 /opt/flare/bin/flare-flash --config /var/cache/flare-flash-pruned/config/config.toml run TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300@<EXPORT_TAG> --rank 0 --rendezvous 192.168.100.10:29500 --gpus 0 --host 0.0.0.0 --port 8000 --served-model-name spark-llm --scheduler-policy balanced --memory-limit -3G --kv-cache-limit 3145728 --dangerously-accept-publisher local-development --dangerously-approve-key <APPROVAL_KEY> --tensor-parallel 2
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

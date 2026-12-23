@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 250" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="1100" height="250" rx="16" fill="#0b1020"/>
+  <text x="40" y="42" fill="#f8fafc" font-size="20" font-weight="700">Upstream PR Ledger — Mistral 5 Flash SM121 / RoCE TP2 Support</text>
+  <g transform="translate(40,68)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#10b981"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">flashinfer #699</text>
+    <text x="210" y="26" fill="#10b981" font-weight="700">READY</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">CSF MXFP4 W4A8 clamped_relu2 (4a35c127)</text>
+  </g>
+  <g transform="translate(385,68)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#0ea5e9"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">flashinfer #703</text>
+    <text x="210" y="26" fill="#0ea5e9" font-weight="700">IN REVIEW</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">csf_inline_phase2 -1.8..-6.1% (5829cf6e)</text>
+  </g>
+  <g transform="translate(730,68)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#10b981"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">hyperflare-recipes #620</text>
+    <text x="210" y="26" fill="#10b981" font-weight="700">READY</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">Pruned MXFP4 &amp; MXFP8 checkpoints (bdba0639)</text>
+  </g>
+  <g transform="translate(40,152)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#0ea5e9"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">hyperflare-recipes #638</text>
+    <text x="210" y="26" fill="#0ea5e9" font-weight="700">IN REVIEW</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">Wire --expert-scale-compression csf (8c34f68d)</text>
+  </g>
+  <g transform="translate(385,152)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#0ea5e9"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">hyperflare-recipes #619</text>
+    <text x="210" y="26" fill="#0ea5e9" font-weight="700">UPDATED</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">TP sharded embeddings + #610/packed (2af46ee)</text>
+  </g>
+  <g transform="translate(730,152)" font-size="13">
+    <rect width="330" height="68" rx="10" fill="#17223f" stroke="#10b981"/>
+    <text x="16" y="26" fill="#f8fafc" font-weight="700">hyperflare-inference #880</text>
+    <text x="210" y="26" fill="#10b981" font-weight="700">READY</text>
+    <text x="16" y="50" fill="#94a3b8" font-size="11.5">Chat think-off / default=none fix (8e5adacf)</text>
+  </g>
+</svg>

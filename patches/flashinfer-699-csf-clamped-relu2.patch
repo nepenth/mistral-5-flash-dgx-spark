@@ -1,0 +1,191 @@
+diff --git a/docs/csf-scale-blocks.md b/docs/csf-scale-blocks.md
+index 97f7e5e3..0e992d13 100644
+--- a/docs/csf-scale-blocks.md
++++ b/docs/csf-scale-blocks.md
+@@ -76,8 +76,10 @@ the native `PackedWeights` plus two caller-owned `scale_scratch` buffers to
+ `fused_moe.prepare_weights`. A GPU encoder chooses each row's most covering
+ base and writes the slab encoding with exact exceptions; the result then
+ follows the slab path above. The prepared experts keep only the compressed
+-scales and the shared scratch. Gated MXFP4 A8/A16, gated NVFP4 A4/A16, and
+-ungated ReLU2 NVFP4 A4 experts are supported. Encoding sizes its exception stream with one host
++scales and the shared scratch. Gated MXFP4 A8/A16, gated NVFP4 A4/A16,
++ungated ReLU2 NVFP4 A4, and 128-aligned ungated ReLU2/`clamped_relu2` MXFP4 A8
++experts (expanded via caller-owned `scale_scratch`, `csf_inline_scales=False`)
++are supported. Encoding sizes its exception stream with one host
+ synchronization, so it runs during loading, never during graph capture.
+ 
+ Preparation applies the selected native kernel's scale transformations,
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
+index a4980d14..43b371ac 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
++++ b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
+@@ -284,7 +284,12 @@ def prepare_csf_block_weights(
+             _swap_w13_fp4_halves_inplace(prepared._impl.w1_fp4, n=n)
+             decoder.decode_all(*outputs)
+         w13_normalized = True
+-    impl_plan = replace(prepared._impl.plan, csf_inline_scales=True)
++    allow_inline = bool(
++        nvfp4
++        or mode is ActivationMode.A16
++        or is_gated_moe_activation(plan.activation.nonlinearity)
++    )
++    impl_plan = replace(prepared._impl.plan, csf_inline_scales=allow_inline)
+     return replace(
+         prepared,
+         plan=replace(prepared.plan, _impl=impl_plan),
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/planning.py b/flashinfer/experimental/b12x/moe/fused_moe/planning.py
+index 82078fe4..ed3171da 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/planning.py
++++ b/flashinfer/experimental/b12x/moe/fused_moe/planning.py
+@@ -439,6 +439,13 @@ def plan_weights(
+                 and activation.mode is ActivationMode.A4
+                 and not activation.a16_max_tokens
+             )
++            or (
++                activation.nonlinearity in {"relu2", "clamped_relu2"}
++                and source.format.value == "fp4_e8m0_k32"
++                and activation.mode is ActivationMode.A8
++                and not activation.a16_max_tokens
++                and geometry.intermediate_size % 128 == 0
++            )
+         )
+         and (
+             (
+@@ -461,7 +468,7 @@ def plan_weights(
+     ):
+         raise ValueError(
+             "CSF scale compression requires gated native MXFP4 A8/A16, gated NVFP4 A4/A16, "
+-            "or ungated ReLU2 NVFP4 A4"
++            "ungated ReLU2 NVFP4 A4, or 128-aligned ungated ReLU2/clamped_relu2 MXFP4 A8"
+         )
+ 
+     if isinstance(source, PackedSource):
+diff --git a/tests/experimental/b12x/moe/test_mxfp4_csf_clamped_relu2.py b/tests/experimental/b12x/moe/test_mxfp4_csf_clamped_relu2.py
+new file mode 100644
+index 00000000..52dff1cb
+--- /dev/null
++++ b/tests/experimental/b12x/moe/test_mxfp4_csf_clamped_relu2.py
+@@ -0,0 +1,46 @@
++"""CPU planning tests for ungated clamped_relu2 MXFP4 W4A8 CSF scale compression."""
++
++import pytest
++import torch
++
++from b12x.moe import fused_moe as moe
++
++
++@pytest.mark.parametrize("intermediate_size", [2560, 2816, 3584])
++def test_plan_weights_accepts_clamped_relu2_mxfp4_csf_aligned(intermediate_size: int) -> None:
++    plan = moe.plan_weights(
++        source=moe.PackedSource(format="fp4_e8m0_k32", w13_layout="w13"),
++        activation=moe.ActivationSpec(
++            mode="a8",
++            nonlinearity="clamped_relu2",
++            io_dtype=torch.bfloat16,
++            relu2_clamp_scale=16.0,
++        ),
++        geometry=moe.MoEGeometry(
++            num_experts=512,
++            hidden_size=1536,
++            intermediate_size=intermediate_size,
++        ),
++        constraints=moe.WeightPlanConstraints(scale_compression="csf"),
++    )
++    assert plan.scale_compression == "csf"
++
++
++@pytest.mark.parametrize("intermediate_size", [2496, 2624, 3008])
++def test_plan_weights_rejects_clamped_relu2_mxfp4_csf_unaligned(intermediate_size: int) -> None:
++    with pytest.raises(ValueError, match="128-aligned"):
++        moe.plan_weights(
++            source=moe.PackedSource(format="fp4_e8m0_k32", w13_layout="w13"),
++            activation=moe.ActivationSpec(
++                mode="a8",
++                nonlinearity="clamped_relu2",
++                io_dtype=torch.bfloat16,
++                relu2_clamp_scale=16.0,
++            ),
++            geometry=moe.MoEGeometry(
++                num_experts=512,
++                hidden_size=1536,
++                intermediate_size=intermediate_size,
++            ),
++            constraints=moe.WeightPlanConstraints(scale_compression="csf"),
++        )
+diff --git a/tests/experimental/b12x/moe/test_nvfp4_decode_tc_activations.py b/tests/experimental/b12x/moe/test_nvfp4_decode_tc_activations.py
+index d3acfb3b..ee7319e4 100644
+--- a/tests/experimental/b12x/moe/test_nvfp4_decode_tc_activations.py
++++ b/tests/experimental/b12x/moe/test_nvfp4_decode_tc_activations.py
+@@ -852,6 +852,16 @@ def test_relu2_online_csf_plan_weights_boundaries_cpu() -> None:
+     )
+     assert accepted.scale_compression == "csf"
+ 
++    accepted_mx = fused_moe.plan_weights(
++        source=fused_moe.PackedSource(format="fp4_e8m0_k32", w13_layout="w13"),
++        activation=fused_moe.ActivationSpec(
++            mode="a8", nonlinearity="relu2", io_dtype=torch.bfloat16
++        ),
++        geometry=geom,
++        constraints=csf,
++    )
++    assert accepted_mx.scale_compression == "csf"
++
+     rejected_cases = [
+         (
+             fused_moe.PackedSource(format="modelopt_nvfp4", w13_layout="w13"),
+@@ -871,7 +881,10 @@ def test_relu2_online_csf_plan_weights_boundaries_cpu() -> None:
+         (
+             fused_moe.PackedSource(format="fp4_e8m0_k32", w13_layout="w13"),
+             fused_moe.ActivationSpec(
+-                mode="a8", nonlinearity="relu2", io_dtype=torch.bfloat16
++                mode="a8",
++                nonlinearity="relu2",
++                io_dtype=torch.bfloat16,
++                a16_max_tokens=16,
+             ),
+         ),
+         (
+@@ -896,6 +909,17 @@ def test_relu2_online_csf_plan_weights_boundaries_cpu() -> None:
+                 constraints=csf,
+             )
+ 
++    unaligned_geom = fused_moe.MoEGeometry(num_experts=8, hidden_size=512, intermediate_size=192)
++    with pytest.raises(ValueError, match="128-aligned"):
++        fused_moe.plan_weights(
++            source=fused_moe.PackedSource(format="fp4_e8m0_k32", w13_layout="w13"),
++            activation=fused_moe.ActivationSpec(
++                mode="a8", nonlinearity="relu2", io_dtype=torch.bfloat16
++            ),
++            geometry=unaligned_geom,
++            constraints=csf,
++        )
++
+ 
+ def test_get_weight_views_respects_w13_normalized_and_swap_helper_cpu() -> None:
+     """Verify pre-normalized CSF w1_fp4 is never flipped or re-flipped at runtime."""
+diff --git a/tests/experimental/b12x/test_moe_clamped_relu2.py b/tests/experimental/b12x/test_moe_clamped_relu2.py
+index 3e1090fe..dad8f287 100644
+--- a/tests/experimental/b12x/test_moe_clamped_relu2.py
++++ b/tests/experimental/b12x/test_moe_clamped_relu2.py
+@@ -434,11 +434,20 @@ def test_plan_weights_clamped_relu2_fails_closed_on_unsupported_backends():
+                 geometry=geom,
+             )
+ 
++    accepted_csf = fm.plan_weights(
++        source=fm.PackedSource(format=fm.PackedSourceFormat.MXFP4_E8M0_K32),
++        activation=a8_act,
++        geometry=geom,
++        constraints=fm.WeightPlanConstraints(scale_compression="csf"),
++    )
++    assert accepted_csf.scale_compression == "csf"
++
++    unaligned_geom = fm.MoEGeometry(num_experts=16, hidden_size=768, intermediate_size=1088)
+     with pytest.raises(ValueError, match="CSF scale compression"):
+         fm.plan_weights(
+             source=fm.PackedSource(format=fm.PackedSourceFormat.MXFP4_E8M0_K32),
+             activation=a8_act,
+-            geometry=geom,
++            geometry=unaligned_geom,
+             constraints=fm.WeightPlanConstraints(scale_compression="csf"),
+         )
+ 

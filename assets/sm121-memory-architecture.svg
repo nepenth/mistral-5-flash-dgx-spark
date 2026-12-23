@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 320" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="1100" height="320" rx="16" fill="#0b1020"/>
+  <text x="40" y="44" fill="#f8fafc" font-size="22" font-weight="700">123 GiB Unified LPDDR5X Budget per DGX Spark Node (GB10 SM121 · TP2 RoCEv2)</text>
+  <text x="40" y="68" fill="#94a3b8" font-size="13">Flash V3.3 (gb10-tp2-202612222238) · 3.0M Hot KV @ max_concurrency=4 · Swap: 0 B · 0 Xids</text>
+
+  <!-- Rank 0 Bar -->
+  <text x="40" y="118" fill="#e2e8f0" font-size="14" font-weight="600">Rank 0 (123 GiB)</text>
+  <rect x="40" y="130" width="815" height="44" rx="6" fill="#0ea5e9"/>
+  <text x="447" y="157" text-anchor="middle" fill="#0b1020" font-size="14" font-weight="700">Model + CSF + BF12 + BF16 Vision + 46 Graphs (98.3 GiB)</text>
+  <rect x="859" y="130" width="105" height="44" rx="6" fill="#8b5cf6"/>
+  <text x="911" y="157" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">KV 12.7G</text>
+  <rect x="968" y="130" width="92" height="44" rx="6" fill="#10b981"/>
+  <text x="1014" y="157" text-anchor="middle" fill="#0b1020" font-size="12" font-weight="700">OS/Free</text>
+
+  <!-- Rank 1 Bar -->
+  <text x="40" y="210" fill="#e2e8f0" font-size="14" font-weight="600">Rank 1 (123 GiB)</text>
+  <rect x="40" y="222" width="819" height="44" rx="6" fill="#0284c7"/>
+  <text x="449" y="249" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Model + CSF + BF12 + BF16 Vision + 46 Graphs (98.7 GiB)</text>
+  <rect x="863" y="222" width="105" height="44" rx="6" fill="#8b5cf6"/>
+  <text x="915" y="249" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">KV 12.7G</text>
+  <rect x="972" y="222" width="88" height="44" rx="6" fill="#10b981"/>
+  <text x="1016" y="249" text-anchor="middle" fill="#0b1020" font-size="12" font-weight="700">OS/Free</text>
+
+  <text x="40" y="296" fill="#94a3b8" font-size="12">CSF scale compression saves -4.61 GiB/rank · 3.0M KV = 24,576 pages (292 shared snapshot slots) · MemAvailable 3.4–3.6 GiB/node under full load · Dual-rail 200GbE CX7 RoCEv2</text>
+</svg>

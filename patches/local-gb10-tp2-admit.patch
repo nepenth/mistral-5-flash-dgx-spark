@@ -1,0 +1,32 @@
+commit a037af16c55c802fb95bd530bc56b63a8ceabb39
+Author: nepenth <16943149+nepenth@users.noreply.github.com>
+Date:   Tue Dec 22 04:47:54 2026 -0500
+
+    local(flash-v3): admit TP2 for pruned Flash on unified-memory SM121 GB10 (never push to #620)
+
+diff --git a/hyperflare_recipes/recipes/mistral5/recipe.py b/hyperflare_recipes/recipes/mistral5/recipe.py
+index f4bc783..7c9c388 100644
+--- a/hyperflare_recipes/recipes/mistral5/recipe.py
++++ b/hyperflare_recipes/recipes/mistral5/recipe.py
+@@ -805,8 +805,20 @@ class Mistral5Parameters(RecipeParameters):
+             sizes = tuple(size for size in sizes if _gdp_mxfp8_supported(size, context.checkpoint))
+         if _is_flash_checkpoint(context.checkpoint) and not self.tiered_moe_offload.enabled:
+             is_sm103 = bool(context.gpus and all(gpu.capability == (10, 3) for gpu in context.gpus))
++            is_gb10_unified = bool(
++                context.gpus
++                and all(
++                    gpu.capability == (12, 1)
++                    and bool(getattr(gpu, "integrated", False))
++                    and int(getattr(gpu, "total_bytes", 0)) >= (120 << 30)
++                    for gpu in context.gpus
++                )
++            )
+             if not is_sm103:
+-                sizes = tuple(size for size in sizes if size not in (1, 2))
++                sizes = tuple(
++                    size for size in sizes
++                    if size not in ((1,) if (is_gb10_unified and _is_prequantized_mxfp8_checkpoint(context.checkpoint)) else (1, 2))
++                )
+         return sizes
+ 
+     def validate(self, context: ParameterContext) -> None:
