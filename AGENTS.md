@@ -9,18 +9,18 @@ This repository documents and packages our **Hyperflare TP2 RoCEv2** serving rec
 - **Zero External Comparisons:** Keep this repository standalone. Do not add comparative tables, claims, or references to other community recipes or inference engines.
 - **Keep Vision Full BF16:** Do not quantize the Pixtral 30-layer vision encoder; it occupies only ~1.6 GiB/node (`~0.8 GiB/rank` max savings is not worth vision precision loss).
 
-## Core Serving Invariants (Flash V3.3 Champion)
+## Core Serving Invariants (Flash V3.6 Champion)
 
-1. **Lossless Memory Stack (`98,812.49 MiB` retained rank 0, `46` graphs):**
+1. **Lossless Memory Stack (`98.60 / 97.70 GiB` loaded, `46` graphs, `1,052` kernels / `55.01 MiB` cubin):**
    - Lossless `csf_32x2_v1` MXFP4 routed-expert block-scale compression (`flashinfer#699` + `hyperflare-recipes#638`, **`-4.61 GiB/rank`**).
    - Lossless BF12 + CSR `lm_head`, lossless NVFP4 `draft_head`, FP8 MTP KV cache (`--mtp-kv-cache fp8`), TP2 column-sharded embeddings (`hyperflare-recipes#619`).
    - `CUDA_DEVICE_MAX_CONNECTIONS=32`, no `--prefix-cache-disk` (`NVIDIA/hyperflare-inference#740`), fresh exports without `--reuse-weights`.
 2. **Speed & Tail-Latency Stack:**
-   - `csf_inline_phase2=True` for 128-aligned ungated `clamped_relu2` (`flashinfer#703`, **`-1.8%` to `-6.1%`** SM121 MoE latency, `cos=0.9999996` at `M=1024/4096`). Full Phase-1 `csf_inline_scales=True` stays disabled on ungated `clamped_relu2` (`tile_n == 64` divergence).
+   - Full Phase-1 + Phase-2 inline CSF for ungated `clamped_relu2` (`flashinfer#736`, stacked on `#703`, fixing 8 section-1 assumptions in `w4a8_phase1.py`; bitwise `0.00000` SM121 parity, **`-4.6%` to `-18.2%`** real `moe-L09` latency, SM120 defaults preserved) + 9 Dec 23 GB10 `24 MiB` L2 streaming PRs + `hyperflare-inference#1349` & `#1364`.
    - `--mixed-prefill` (`hyperflare-recipes#610`) + **`--scheduler-policy balanced`**: `balanced` prices output cadence so `kind="mixed"` launches jump **`50×`** (`2 → 100`) during 75k concurrent prefills, slashing `mixed_itl` `max` by **`-30.0%`** vs V3.2.
    - Native async `grammar_delivery` + `NVIDIA/hyperflare-inference#1223` + `#880` (`8e5adac`).
 3. **Memory & Concurrency Budget:**
-   - Boot at **`--memory-limit -3G --kv-cache-limit 3145728`** (`3.0M` hot KV tokens = `12.7 GiB/GPU`) to retain full **`max_concurrency: 4`** with **`3.0–3.9 GiB/node`** `MemAvailable`, `Swap: 0B`, and `0` Xids.
+   - Boot at **`--memory-limit -3G --kv-cache-limit 3145728`** (`3.0M` hot KV tokens = `12.7 GiB/GPU`) to retain full **`max_concurrency: 4`** with **`3.2 / 3.6 GiB`** `MemAvailable`, `Swap: 0B`, and `0` Xids.
    - Higher limits (e.g., `3.25M`) auto-throttle `max_concurrency` `4 → 2` in `model.rs:2565` due to rank 1 cache-budget headroom.
 4. **Startup Ordering:** Always start `flare-rank1.service` (NO core ref argument) before `flare-cluster.service` (`--tensor-parallel 2`). Use standard FHS paths (`/opt/flare`, `/var/cache/flare-flash-pruned`, `/var/lib/flare`) under a dedicated `nologin` `flare` user.
 

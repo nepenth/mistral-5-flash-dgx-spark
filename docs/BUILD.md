@@ -18,9 +18,9 @@
 
 Check [`patches/README.md`](../patches/README.md) for the exact PR status before applying:
 
-1. **`flashinfer`:** `flashinfer-699-csf-clamped-relu2.patch`, then `flashinfer-703-csf-inline-phase2.patch`.
-2. **`hyperflare-recipes`:** `recipes-620-pruned-mxfp4.patch`, `recipes-619-sharded-embeddings.patch`, `recipes-638-csf-scales.patch`, plus local-only SM121 patches `local-gb10-tp2-admit.patch` and `local-multi-rank-grammar-delivery.patch` (never push local patches upstream).
-3. **`hyperflare-inference`:** `inference-880-chat-thinkoff-default-none.patch` (and `#1223` async grammar / RoCE `CUDA_DEVICE_MAX_CONNECTIONS=32` support from `main`).
+1. **`flashinfer`:** `flashinfer-699-csf-clamped-relu2.patch`, `flashinfer-703-csf-inline-phase2.patch`, then `flashinfer-736-csf-inline-phase1.patch` (plus the 9 Dec 23 GB10 L2 streaming PRs `#719/#728/#707/#717/#729/#730/#733/#712/#716`).
+2. **`hyperflare-recipes`:** `recipes-620-pruned-mxfp4.patch`, `recipes-619-sharded-embeddings.patch`, `recipes-638-csf-scales.patch`, matching L2 streaming PRs (`#674/#671/#666–#670/#675`), plus local-only SM121 patches `local-gb10-tp2-admit.patch` and `local-multi-rank-grammar-delivery.patch` (never push local patches upstream).
+3. **`hyperflare-inference`:** `main` (`11149c2cb`) + `#1349` (RoCE inline small payloads) + `#1364` (multi-rank `grammar_delivery`) + `inference-880-chat-thinkoff-default-none.patch` (plus local `FLARE_MAX_IMAGE_SIZE` clamp in `max_side_patch_merge.rs`).
 
 Keep identical file contents (`sha256sum`) across both cluster nodes.
 
@@ -44,12 +44,11 @@ ROLE=rank1 ./scripts/export-core.sh
 ROLE=rank0 ./scripts/export-core.sh
 ```
 
-Expected export summary (V3.3 baseline):
-- `46` CUDA graphs, `1,142` kernels in `936` modules (`55.90 MiB` cubin).
-- `98,812.49 MiB` retained on rank 0; `0` `external-0` errors; `Swap: 0B`; `0` Xids.
+Expected export summary (V3.6 production):
+- `46` CUDA graphs, **`1,052` kernels in `863` modules (`55.01 MiB` cubin)**.
+- `98.60 GiB` loaded on rank 0 / `97.70 GiB` on rank 1; `0` `external-0` errors; `Swap: 0B`; `0` Xids.
 - `12` mixed shapes: `[4,6,512], [4,4,512], [4,2,512], [4,1,1024], [4,1,512], [4,1,256], [2,6,512], [2,4,512], [2,2,512], [2,1,1024], [2,1,512], [2,1,256]`.
-
-To enable `--packed-prefill` (V3.4 experimental), pass `EXTRA_FLAGS="--packed-prefill"` on rank 0.
+- Do **not** pass `--packed-prefill` (rejected in V3.4 due to prefill regression and tighter memory headroom).
 
 ## 5. Systemd Deployment
 
@@ -63,7 +62,7 @@ To enable `--packed-prefill` (V3.4 experimental), pass `EXTRA_FLAGS="--packed-pr
    sudo systemctl enable --now flare-cluster.service
    ```
 4. Verify:
-   - Startup completes in `~263 s` on steady-state cached rank 1.
+   - Startup completes in `~285 s` on steady-state cached rank 1.
    - Logs confirm `concurrency 4`, `3145728 KV tokens`, `12.7 GiB`, and `2 rails per peer`.
    - `curl -sf http://127.0.0.1:8000/v1/models` reports `"max_concurrency": 4`.
    - `free -h` reports `Swap: 0B` and `dmesg | grep -i Xid` is empty.

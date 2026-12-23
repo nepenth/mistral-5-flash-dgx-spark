@@ -2,7 +2,7 @@
 
 All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`GB10 SM121`, `123 GiB` unified LPDDR5X/node, dual-rail 200GbE ConnectX-7 RoCEv2) cluster running `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300` (rev `ad015955e04c32b54ed38f74f515667fb73bdd0e`) with full BF16 Pixtral Vision.
 
-> **Production Winner:** Flash **V3.3 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`)** is promoted to production (`:8000`, `spark-llm`). See [Section 8](#8-v34-ablation-rejected--v33-balanced-promoted) for the V3.4 ablation root-cause analysis.
+> **Production Winner:** Flash **V3.6 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`, full Phase-1+Phase-2 inline CSF + L2 streaming + `#1349`)** is promoted to production (`:8000`, `spark-llm`). See [Section 9](#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted) for V3.5/V3.6 results and pairwise KL parity; Sections 1–8 preserve the historical V3.1–V3.4 progression.
 
 ## 1. Engineering Evolution (V3.1 → V3.2 → V3.3)
 

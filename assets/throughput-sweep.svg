@@ -1,60 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 340" font-family="Inter, system-ui, -apple-system, sans-serif">
-  <rect width="1100" height="340" rx="16" fill="#0b1020"/>
-  <text x="40" y="42" fill="#f8fafc" font-size="22" font-weight="700">Flash V3.2 vs V3.3 Throughput &amp; Mixed-ITL Tail Latency (SM121 / RoCE TP2 unqualified)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 365" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="1100" height="365" rx="16" fill="#0b1020"/>
+  <text x="40" y="42" fill="#f8fafc" font-size="22" font-weight="700">Flash V3.3 vs V3.5 vs V3.6 Prefill, Throughput &amp; Mixed-ITL (SM121 / RoCE TP2 unqualified)</text>
 
-  <!-- Left panel: Aggregate C=4 tok/s -->
-  <text x="40" y="80" fill="#cbd5e1" font-size="14" font-weight="600">Aggregate C=4 Throughput (tok/s, higher is better)</text>
   <!-- Legend -->
-  <rect x="40" y="92" width="12" height="12" rx="2" fill="#475569"/><text x="58" y="102" fill="#94a3b8" font-size="11">V3.2 throughput</text>
-  <rect x="165" y="92" width="12" height="12" rx="2" fill="#0ea5e9"/><text x="183" y="102" fill="#cbd5e1" font-size="11">V3.3 throughput</text>
-  <rect x="290" y="92" width="12" height="12" rx="2" fill="#10b981"/><text x="308" y="102" fill="#cbd5e1" font-size="11">V3.3 balanced</text>
+  <rect x="40" y="58" width="12" height="12" rx="2" fill="#475569"/><text x="58" y="68" fill="#94a3b8" font-size="11.5">V3.3 (prior prod)</text>
+  <rect x="180" y="58" width="12" height="12" rx="2" fill="#0ea5e9"/><text x="198" y="68" fill="#cbd5e1" font-size="11.5">V3.5 (L2 streaming)</text>
+  <rect x="335" y="58" width="12" height="12" rx="2" fill="#10b981"/><text x="353" y="68" fill="#cbd5e1" font-size="11.5">V3.6 (Full Inline CSF · Prod)</text>
 
-  <text x="40" y="138" fill="#cbd5e1" font-size="12">PROSE 1k</text>
-  <rect x="130" y="122" width="143" height="10" rx="3" fill="#475569"/>
-  <rect x="130" y="134" width="140" height="10" rx="3" fill="#0ea5e9"/>
-  <rect x="130" y="146" width="149" height="10" rx="3" fill="#10b981"/>
-  <text x="286" y="155" fill="#10b981" font-size="11" font-weight="700">74.7</text>
+  <!-- Left panel: Higher is better -->
+  <text x="40" y="102" fill="#cbd5e1" font-size="14" font-weight="600">Prefill &amp; Throughput (higher is better)</text>
 
-  <text x="40" y="190" fill="#cbd5e1" font-size="12">CODE 1k</text>
-  <rect x="130" y="174" width="166" height="10" rx="3" fill="#475569"/>
-  <rect x="130" y="186" width="176" height="10" rx="3" fill="#0ea5e9"/>
-  <rect x="130" y="198" width="183" height="10" rx="3" fill="#10b981"/>
-  <text x="320" y="207" fill="#10b981" font-size="11" font-weight="700">91.5</text>
+  <text x="40" y="142" fill="#cbd5e1" font-size="12">PREFIX 64k Cold (t/s)</text>
+  <rect x="190" y="124" width="247" height="10" rx="3" fill="#475569"/>
+  <rect x="190" y="136" width="257" height="10" rx="3" fill="#0ea5e9"/>
+  <rect x="190" y="148" width="260" height="10" rx="3" fill="#10b981"/>
+  <text x="456" y="157" fill="#10b981" font-size="11" font-weight="700">1,910 (+5.2%)</text>
 
-  <text x="40" y="242" fill="#cbd5e1" font-size="12">CODE 8k</text>
-  <rect x="130" y="226" width="188" height="10" rx="3" fill="#475569"/>
-  <rect x="130" y="238" width="201" height="10" rx="3" fill="#0ea5e9"/>
-  <rect x="130" y="250" width="184" height="10" rx="3" fill="#10b981"/>
-  <text x="338" y="247" fill="#0ea5e9" font-size="11" font-weight="700">100.7</text>
+  <text x="40" y="200" fill="#cbd5e1" font-size="12">CODE 1k C=4 (eval t/s)</text>
+  <rect x="190" y="186" width="188" height="11" rx="3" fill="#475569"/>
+  <rect x="190" y="199" width="232" height="11" rx="3" fill="#10b981"/>
+  <text x="428" y="209" fill="#10b981" font-size="11" font-weight="700">68.5 (+23.3%)</text>
 
-  <text x="40" y="294" fill="#cbd5e1" font-size="12">COUNT 1k</text>
-  <rect x="130" y="278" width="344" height="10" rx="3" fill="#475569"/>
-  <rect x="130" y="290" width="336" height="10" rx="3" fill="#0ea5e9"/>
-  <rect x="130" y="302" width="354" height="10" rx="3" fill="#10b981"/>
-  <text x="490" y="311" fill="#10b981" font-size="11" font-weight="700">176.9</text>
+  <text x="40" y="256" fill="#cbd5e1" font-size="12">JSON T=0.0 (t/s)</text>
+  <rect x="190" y="238" width="236" height="10" rx="3" fill="#475569"/>
+  <rect x="190" y="250" width="222" height="10" rx="3" fill="#0ea5e9"/>
+  <rect x="190" y="262" width="227" height="10" rx="3" fill="#10b981"/>
+  <text x="423" y="271" fill="#10b981" font-size="11" font-weight="700">42.1 (6/6 &gt; V3.5)</text>
+
+  <text x="40" y="314" fill="#cbd5e1" font-size="12">CODE 8k C=1 (t/s)</text>
+  <rect x="190" y="300" width="212" height="11" rx="3" fill="#0ea5e9"/>
+  <rect x="190" y="313" width="236" height="11" rx="3" fill="#10b981"/>
+  <text x="432" y="323" fill="#10b981" font-size="11" font-weight="700">43.0 (+11.4%)</text>
 
   <!-- Divider -->
-  <line x1="560" y1="70" x2="560" y2="315" stroke="#1e293b" stroke-width="2"/>
+  <line x1="560" y1="88" x2="560" y2="338" stroke="#1e293b" stroke-width="2"/>
 
-  <!-- Right panel: Mixed ITL tail latency -->
-  <text x="595" y="80" fill="#cbd5e1" font-size="14" font-weight="600">Mixed ITL @ 75k × 2 Cold Prefill (ms, lower is better)</text>
-  <text x="595" y="102" fill="#94a3b8" font-size="11">kind=&quot;mixed&quot; launches: V3.2 = 0 · V3.3 thr = 2 · V3.3 bal = 100 (50×)</text>
+  <!-- Right panel: Lower is better -->
+  <text x="595" y="102" fill="#cbd5e1" font-size="14" font-weight="600">Latency &amp; Stalls (lower is better)</text>
 
-  <text x="595" y="150" fill="#cbd5e1" font-size="12">p95</text>
-  <rect x="650" y="132" width="168" height="11" rx="3" fill="#475569"/>
-  <rect x="650" y="145" width="167" height="11" rx="3" fill="#0ea5e9"/>
-  <rect x="650" y="158" width="161" height="11" rx="3" fill="#10b981"/>
-  <text x="818" y="167" fill="#10b981" font-size="11" font-weight="700">669.8 ms</text>
+  <text x="595" y="144" fill="#cbd5e1" font-size="12">eval ITL p95 (ms)</text>
+  <rect x="720" y="130" width="205" height="11" rx="3" fill="#475569"/>
+  <rect x="720" y="143" width="105" height="11" rx="3" fill="#10b981"/>
+  <text x="831" y="153" fill="#10b981" font-size="11" font-weight="700">300.7 ms (-49.0%)</text>
 
-  <text x="595" y="212" fill="#cbd5e1" font-size="12">p99</text>
-  <rect x="650" y="194" width="189" height="11" rx="3" fill="#475569"/>
-  <rect x="650" y="207" width="168" height="11" rx="3" fill="#0ea5e9"/>
-  <rect x="650" y="220" width="164" height="11" rx="3" fill="#10b981"/>
-  <text x="821" y="229" fill="#10b981" font-size="11" font-weight="700">682.5 ms (-13.3%)</text>
+  <text x="595" y="200" fill="#cbd5e1" font-size="12">eval ITL p99 (ms)</text>
+  <rect x="720" y="186" width="208" height="11" rx="3" fill="#475569"/>
+  <rect x="720" y="199" width="107" height="11" rx="3" fill="#10b981"/>
+  <text x="833" y="209" fill="#10b981" font-size="11" font-weight="700">306.2 ms (-48.8%)</text>
 
-  <text x="595" y="274" fill="#cbd5e1" font-size="12">max</text>
-  <rect x="650" y="256" width="366" height="11" rx="3" fill="#475569"/>
-  <rect x="650" y="269" width="302" height="11" rx="3" fill="#0ea5e9"/>
-  <rect x="650" y="282" width="256" height="11" rx="3" fill="#10b981"/>
-  <text x="913" y="291" fill="#10b981" font-size="11" font-weight="700">1,067.6 ms (-30.0%)</text>
+  <text x="595" y="256" fill="#cbd5e1" font-size="12">eval ITL max (ms)</text>
+  <rect x="720" y="242" width="330" height="11" rx="3" fill="#475569"/>
+  <rect x="720" y="255" width="146" height="11" rx="3" fill="#10b981"/>
+  <text x="872" y="265" fill="#10b981" font-size="11" font-weight="700">458.4 ms (-55.6%)</text>
+
+  <text x="595" y="314" fill="#cbd5e1" font-size="12">75k Cold p1 (s)</text>
+  <rect x="720" y="296" width="290" height="10" rx="3" fill="#475569"/>
+  <rect x="720" y="308" width="271" height="10" rx="3" fill="#0ea5e9"/>
+  <rect x="720" y="320" width="261" height="10" rx="3" fill="#10b981"/>
+  <text x="987" y="329" fill="#10b981" font-size="11" font-weight="700">95.0s (-9.9%)</text>
 </svg>

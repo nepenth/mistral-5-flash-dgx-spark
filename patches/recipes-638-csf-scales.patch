@@ -124,7 +124,7 @@ index e8a8e69..a663b79 100644
              if self.tiered_moe_offload.predictor_weights is not None:
                  raise UsageError(
 diff --git a/hyperflare_recipes/recipes/mistral5/weights.py b/hyperflare_recipes/recipes/mistral5/weights.py
-index 3292ee3..4542320 100644
+index 3292ee3..671625f 100644
 --- a/hyperflare_recipes/recipes/mistral5/weights.py
 +++ b/hyperflare_recipes/recipes/mistral5/weights.py
 @@ -432,6 +432,7 @@ class Mistral5Weights:
@@ -198,7 +198,7 @@ index 3292ee3..4542320 100644
          self._overlay_keys: set[str] = set()
          self._overlay_storage_ptrs: set[int] = set()
          self._overlay_copied_bytes: int = 0
-@@ -1159,6 +1177,38 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1159,6 +1177,40 @@ class Mistral5WeightLoader(DirectWeightLoader):
          w2 = self.load_mxfp8_linear(f"{base}.w2", columns=inter_range, temporary=temporary)
          return UngatedMLPWeights(w1=w1, w2=w2)
  
@@ -217,10 +217,12 @@ index 3292ee3..4542320 100644
 +            w1_cols = ((latent // 32) + 3) // 4 * 4
 +            w2_rows = (latent + 127) // 128 * 128
 +            w2_cols = ((max_local // 32) + 3) // 4 * 4
-+            alloc = torch.empty if temporary else persistent_empty
++            # Allocate mutable expansion scratch directly (outside
++            # PersistentTensorArena) so export_zero_ranges never aliases
++            # neighboring weight slabs and disposable replay can poison it.
 +            self._expert_scale_scratch = (
-+                alloc((max_experts, w1_rows, w1_cols), dtype=torch.uint8, device=self.device),
-+                alloc((max_experts, w2_rows, w2_cols), dtype=torch.uint8, device=self.device),
++                torch.empty((max_experts, w1_rows, w1_cols), dtype=torch.uint8, device=self.device),
++                torch.empty((max_experts, w2_rows, w2_cols), dtype=torch.uint8, device=self.device),
 +            )
 +        w1_buf, w2_buf = self._expert_scale_scratch
 +        w1_need = count * ((local + 127) // 128 * 128) * (((latent // 32) + 3) // 4 * 4)
@@ -237,7 +239,7 @@ index 3292ee3..4542320 100644
      def load_routed_experts(
          self,
          prefix: str,
-@@ -1181,11 +1231,13 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1181,11 +1233,13 @@ class Mistral5WeightLoader(DirectWeightLoader):
  
          # b12x W4A8 preparation repacks logical FP4 weights and UE8M0 scales in place,
          # so the buffers must reside in persistent storage unless the caller marks them temporary.
@@ -253,7 +255,7 @@ index 3292ee3..4542320 100644
  
          flush_stride = 64
          for idx, expert in enumerate(ids):
-@@ -1225,14 +1277,23 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1225,14 +1279,23 @@ class Mistral5WeightLoader(DirectWeightLoader):
              if clamp_scale is not None
              else moe.ActivationSpec(mode="a8", nonlinearity="relu2", io_dtype=torch.bfloat16)
          )
@@ -279,7 +281,7 @@ index 3292ee3..4542320 100644
          packed = moe.PackedWeights(
              w13=w1,
              w2=w2,
-@@ -1245,6 +1306,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1245,6 +1308,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
              plan=plan,
              weights=packed,
              allocate=None if temporary else persistent_empty,
@@ -289,14 +291,14 @@ index 3292ee3..4542320 100644
      def load_latent_moe(
 diff --git a/tests/mistral5/test_csf_scales.py b/tests/mistral5/test_csf_scales.py
 new file mode 100644
-index 0000000..27fb224
+index 0000000..afb6804
 --- /dev/null
 +++ b/tests/mistral5/test_csf_scales.py
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,143 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
-+"""Pure-CPU tests for Mistral 5 lossless MXFP4 CSF scale compression and integrated prefill overlap."""
++"""Pure-CPU tests for Mistral 5 lossless MXFP4 CSF scale compression."""
 +
 +from __future__ import annotations
 +
@@ -423,12 +425,16 @@ index 0000000..27fb224
 +    # All 3 layers share the exact same underlying w1/w2 scratch storages.
 +    assert len({c["scratch_ptrs"] for c in captured_calls}) == 1
 +    assert captured_calls[0]["scratch_shapes"] == ((1, 3584, 48), (1, 1536, 112))
-+    # Raw s1/s2 MUST NOT use persistent_empty; only the single shared scratch pair + w1/w2 do.
++    # Raw s1/s2 AND mutable expert_scale_scratch MUST NOT use persistent_empty
++    # (allocating scratch inside PersistentTensorArena aliases neighboring slabs
++    # in export_zero_ranges and skips disposable-replay poisoning).
 +    for shape in persistent_shapes:
 +        if len(shape) == 3 and shape[0] == 1 and shape[2] == 48:
 +            pytest.fail(f"raw s1 leaked into persistent_empty: {shape}")
 +        if len(shape) == 3 and shape[0] == 1 and shape[1] == 1536 and shape[2] == 112:
 +            pytest.fail(f"raw s2 leaked into persistent_empty: {shape}")
-+    assert (512, 3584, 48) in persistent_shapes
-+    assert (512, 1536, 112) in persistent_shapes
++    assert (512, 3584, 48) not in persistent_shapes
++    assert (512, 1536, 112) not in persistent_shapes
 +    assert loader._expert_scale_scratch is not None
++    assert tuple(loader._expert_scale_scratch[0].shape) == (512, 3584, 48)
++    assert tuple(loader._expert_scale_scratch[1].shape) == (512, 1536, 112)
