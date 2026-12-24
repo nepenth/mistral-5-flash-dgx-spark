@@ -39,4 +39,5 @@ This repository documents and packages our **Hyperflare TP2 RoCEv2** serving rec
   - `tool-eval-bench-<ver>.{svg,png}` (16-category `A`–`P` Hard Mode breakdown, `pass/partial/fail`, safety flags, and `spark-eval-v2` perf/quality strip).
   - `speed-card-<ver>.{svg,png}` (single-user `C=1`, multi-user aggregate `C=4`, cold prefill, warm TTFT, and decode breakdown bars).
   - `eval-scorecard-<ver>.{svg,png}` (`spark-eval-v2` quality deltas and `tool-eval-bench` vs prior champion).
+  - `streaming-demo-<ver>.{svg,png}` (animated 1:1 wall-clock SVG + static PNG captured from live SSE timestamps across Prose, Code, and Strict JSON — plus optional `.mp4` for X).
 - Keep all graphics free of private domains/paths/hostnames and label recipe versions distinctly from Hyperflare versions (`Recipe v3.x`, not `Hyperflare v3.x`).

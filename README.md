@@ -42,6 +42,14 @@
 
 ## Benchmarks
 
+### How Fast Is It in Practice?
+
+Real-time **1:1 wall-clock** streaming capture from live `:8000` (`T=0.0`, thinking off, exact SSE token-arrival timestamps) across **Prose**, **Code**, and **Strict JSON** (`response_format={"type":"json_object"}`):
+
+<p align="center">
+  <img src="assets/streaming-demo-v37.svg" alt="Real-time 1:1 wall-clock streaming capture for Prose, Code, and Strict JSON on Mistral 5 Flash Recipe v3.7" width="100%" />
+</p>
+
 <p align="center">
   <img src="assets/speed-card-v37.png" alt="Mistral 5 Flash Recipe v3.7 real-world speeds on 2x DGX Spark GB10 SM121" width="100%" />
 </p>
