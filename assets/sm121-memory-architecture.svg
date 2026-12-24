@@ -1,25 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 320" font-family="Inter, system-ui, -apple-system, sans-serif">
   <rect width="1100" height="320" rx="16" fill="#0b1020"/>
   <text x="40" y="44" fill="#f8fafc" font-size="22" font-weight="700">123 GiB Unified LPDDR5X Budget per DGX Spark Node (GB10 SM121 · TP2 RoCEv2)</text>
-  <text x="40" y="68" fill="#94a3b8" font-size="13">Flash V3.6 (1,052 kernels · 55.01 MiB cubin, -98 vs V3.5) · 3.0M Hot KV @ C=4 · Swap: 0 B · 0 Xids</text>
+  <text x="40" y="68" fill="#94a3b8" font-size="13">Flash V3.7 (1,072 kernels · 864 modules · -210 MiB/GPU from #628) · 3.0M Hot KV @ explicit C=4 · Swap: 0 B · 0 Xids</text>
 
   <!-- Rank 0 Bar -->
   <text x="40" y="118" fill="#e2e8f0" font-size="14" font-weight="600">Rank 0 (123 GiB)</text>
   <rect x="40" y="130" width="818" height="44" rx="6" fill="#0ea5e9"/>
-  <text x="449" y="157" text-anchor="middle" fill="#0b1020" font-size="14" font-weight="700">Model + Full Inline CSF + BF12 + BF16 Vision + 46 Graphs (98.6 GiB)</text>
+  <text x="449" y="157" text-anchor="middle" fill="#0b1020" font-size="14" font-weight="700">Retained: CSF + #628 + BF12 + BF16 Vision + 46 Graphs (98,882 MiB)</text>
   <rect x="862" y="130" width="105" height="44" rx="6" fill="#8b5cf6"/>
   <text x="914" y="157" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">KV 12.7G</text>
   <rect x="971" y="130" width="89" height="44" rx="6" fill="#10b981"/>
-  <text x="1015" y="157" text-anchor="middle" fill="#0b1020" font-size="11.5" font-weight="700">Free 3.2G</text>
+  <text x="1015" y="157" text-anchor="middle" fill="#0b1020" font-size="11.5" font-weight="700">Free 2.9G</text>
 
   <!-- Rank 1 Bar -->
   <text x="40" y="210" fill="#e2e8f0" font-size="14" font-weight="600">Rank 1 (123 GiB)</text>
-  <rect x="40" y="222" width="810" height="44" rx="6" fill="#0284c7"/>
-  <text x="445" y="249" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Model + Full Inline CSF + BF12 + BF16 Vision + 46 Graphs (97.7 GiB)</text>
-  <rect x="854" y="222" width="105" height="44" rx="6" fill="#8b5cf6"/>
-  <text x="906" y="249" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">KV 12.7G</text>
-  <rect x="963" y="222" width="97" height="44" rx="6" fill="#10b981"/>
-  <text x="1011" y="249" text-anchor="middle" fill="#0b1020" font-size="11.5" font-weight="700">Free 3.6G</text>
+  <rect x="40" y="222" width="820" height="44" rx="6" fill="#0284c7"/>
+  <text x="450" y="249" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Retained: CSF + #628 + BF12 + BF16 Vision + 46 Graphs (99,104 MiB)</text>
+  <rect x="864" y="222" width="105" height="44" rx="6" fill="#8b5cf6"/>
+  <text x="916" y="249" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">KV 12.7G</text>
+  <rect x="973" y="222" width="87" height="44" rx="6" fill="#10b981"/>
+  <text x="1016" y="249" text-anchor="middle" fill="#0b1020" font-size="11.5" font-weight="700">Free 3.5G</text>
 
-  <text x="40" y="294" fill="#94a3b8" font-size="12">KV Pool: 3,145,728 tokens · 24,576 pages · 292 snapshot slots · --memory-limit -3G · --prefix-cache-disk OFF (#740) · Dual-rail CX7 200GbE RoCEv2</text>
+  <text x="40" y="294" fill="#94a3b8" font-size="12">KV Pool: 3,145,728 tokens · 24,576 pages · 292 snapshot slots · --max-concurrency 4 --memory-limit -3G · --prefix-cache-disk OFF (#740) · Boot 263.4s</text>
 </svg>

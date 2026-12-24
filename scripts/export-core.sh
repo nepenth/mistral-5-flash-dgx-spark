@@ -9,6 +9,11 @@ SRC_ROOT="${SRC_ROOT:-/opt/flare/src/hyperflare-flash}"
 VENV_IGNITION="${VENV_IGNITION:-/opt/flare/venv/bin/ignition}"
 CACHE_DIR="${CACHE_DIR:-/var/cache/flare-flash-pruned}"
 RENDEZVOUS="${RENDEZVOUS:-192.168.100.10:29500}"
+CHECKPOINT_TOKEN_FILE="${CHECKPOINT_TOKEN_FILE:-}"
+TOKEN_ARGS=()
+if [[ -n "${CHECKPOINT_TOKEN_FILE}" ]]; then
+  TOKEN_ARGS=(--checkpoint-token-file "${CHECKPOINT_TOKEN_FILE}")
+fi
 EXTRA_FLAGS="${EXTRA_FLAGS:-}"
 
 export PYTHONPATH="${SRC_ROOT}/hyperflare-recipes:${SRC_ROOT}/hyperflare-inference:${SRC_ROOT}/flashinfer/flashinfer/experimental:${SRC_ROOT}/flashinfer${PYTHONPATH:+:${PYTHONPATH}}"
@@ -23,13 +28,13 @@ export CUDA_DEVICE_MAX_CONNECTIONS=32
 if [[ "${ROLE}" == "rank1" ]]; then
   exec "${VENV_IGNITION}" join \
     --config "${CACHE_DIR}/config/config.toml" \
-    --rank 1 --ranks 2 --gpu 0 "${RENDEZVOUS}"
+    --rank 1 --ranks 2 --gpu 0 "${TOKEN_ARGS[@]}" "${RENDEZVOUS}"
 elif [[ "${ROLE}" == "rank0" ]]; then
   # Fresh export only: never pass --reuse-weights or --prefix-cache-disk (#740).
   # shellcheck disable=SC2086
   exec "${VENV_IGNITION}" export nemochonk-flash-pruned-mxfp4 \
     --config "${CACHE_DIR}/config/config.toml" \
-    --gpus 0 --ranks 2 --rendezvous "${RENDEZVOUS}" \
+    --gpus 0 --ranks 2 --rendezvous "${RENDEZVOUS}" "${TOKEN_ARGS[@]}" \
     --max-concurrency 4 \
     --prefill-chunk-size 1024 \
     --image-concurrency 1 \

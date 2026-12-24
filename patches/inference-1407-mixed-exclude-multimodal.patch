@@ -1,0 +1,188 @@
+diff --git a/helios/src/scheduler/policy.rs b/helios/src/scheduler/policy.rs
+index fe82652..b174cff 100644
+--- a/helios/src/scheduler/policy.rs
++++ b/helios/src/scheduler/policy.rs
+@@ -3873,6 +3873,7 @@ impl RequestScheduler {
+                 match self.request_kind(r) {
+                     Some(GraphKind::Prefill)
+                         if !r.deferred_prefill
++                            && Self::is_text_only_prefill_request(r)
+                             && prompt_slot.is_none_or(|prompt| prompt == slot) =>
+                     {
+                         let work = self.prefill_work(r, prefill);
+diff --git a/helios/src/scheduler/policy_tests.rs b/helios/src/scheduler/policy_tests.rs
+index 20dac35..05061a2 100644
+--- a/helios/src/scheduler/policy_tests.rs
++++ b/helios/src/scheduler/policy_tests.rs
+@@ -5698,6 +5698,158 @@ fn mixed_graphs_excluded_for_deferred_prefill_and_prompt_logprobs() {
+     );
+ }
+ 
++#[test]
++fn mixed_graphs_excluded_for_multimodal_prefill_requests() {
++    let mut s = RequestScheduler::new(
++        [23; 32],
++        SchedulerLimits {
++            request_slots: 4,
++            max_active: 2,
++            max_sequence_tokens: 8_192,
++            prefill_chunk_size: 512,
++            pages: 128,
++            snapshots: 16,
++        },
++        SchedulerCapabilities {
++            completion_token_capacity: 16,
++            vocabulary: 248_320,
++            page_tokens: 64,
++            vision: crate::model::VisionCapabilities {
++                feature_slots: 2,
++                features_per_request: 1024,
++                max_images: 2,
++                patches_per_feature: 4,
++                patch_capacities: vec![256, 1024],
++                patch_features: 0,
++            },
++            draft_pages_per_request: 1,
++            completion_inputs: vec![],
++            async_grammar_graphs: vec![],
++            speculative_allocations: vec![],
++            state_rows_per_request: Some(4),
++            core_parameters: vec![],
++        },
++    )
++    .unwrap();
++    s.prefill_graphs(&[256, 512]).unwrap();
++    s.mixed_graphs(&[(2, 1, 512)]).unwrap();
++    let mut graphs = super::tests::duration_graphs(2);
++    graphs.retain(|g| g.kind != GraphKind::Prefill);
++    for &capacity in &[256usize, 512] {
++        graphs.push(crate::execution::GraphDescriptor {
++            grammar_delivery: false,
++            output_bindings: vec![],
++            tuned_bindings: vec![],
++            confidence_width: 0,
++            name: format!("prefill-{capacity}"),
++            kind: GraphKind::Prefill,
++            sampling_mode: SamplingMode::General,
++            draft_tokens: 0,
++            handle: 100 + capacity,
++            batch_capacity: 1,
++            token_capacity: capacity,
++            packed_token_capacity: 0,
++            prefill_capacity: 0,
++            estimated_duration_ns: 20 * MS,
++            input_bindings: vec![],
++        });
++    }
++    graphs.push(crate::execution::GraphDescriptor {
++        grammar_delivery: false,
++        output_bindings: vec![],
++        tuned_bindings: vec![],
++        confidence_width: 0,
++        name: "mixed-2-1-512".into(),
++        kind: GraphKind::Mixed,
++        sampling_mode: SamplingMode::General,
++        draft_tokens: 0,
++        handle: 2000,
++        batch_capacity: 2,
++        token_capacity: 1,
++        packed_token_capacity: 0,
++        prefill_capacity: 512,
++        estimated_duration_ns: MS,
++        input_bindings: vec![],
++    });
++    s.measured_graph_durations(&graphs).unwrap();
++
++    // Admit a vision-conditioned request first and run Init + Vision so it reaches Prefill.
++    let img_req = add(&mut s, 20, 150, 8);
++    s.set_vision_images(img_req, &[256]).unwrap();
++    let img_init = s.phase_plan(GraphKind::Init, Some(img_req));
++    let fence = Fence(s.submitted.0 + 1);
++    s.commit(&img_init, fence).unwrap();
++    complete(&mut s, &img_init, fence, 0, false);
++    let vis = s.plan().unwrap();
++    assert_eq!((vis.kind, vis.token_capacity), (GraphKind::Vision, 256));
++    let fence = Fence(s.submitted.0 + 1);
++    s.commit(&vis, fence).unwrap();
++    complete(&mut s, &vis, fence, 0, false);
++    assert_eq!(s.request(img_req).unwrap().phase, RequestPhase::Prefill);
++
++    // Bring one text decoder online so Mixed would strictly beat Prefill (1 ms vs 20 ms).
++    let decoder = add(&mut s, 10, 64, 8);
++    let init = s.phase_plan(GraphKind::Init, Some(decoder));
++    let fence = Fence(s.submitted.0 + 1);
++    s.commit(&init, fence).unwrap();
++    complete(&mut s, &init, fence, 0, false);
++    let pre = s.phase_plan(GraphKind::Prefill, Some(decoder));
++    let fence = Fence(s.submitted.0 + 1);
++    s.commit(&pre, fence).unwrap();
++    complete(&mut s, &pre, fence, 1, false);
++    if s.request(decoder).unwrap().phase == RequestPhase::Snapshot {
++        let snap = s.phase_plan(GraphKind::Snapshot, Some(decoder));
++        let fence = Fence(s.submitted.0 + 1);
++        s.commit(&snap, fence).unwrap();
++        complete(&mut s, &snap, fence, 0, false);
++    }
++    assert_eq!(s.request(decoder).unwrap().phase, RequestPhase::Decode);
++    assert!(!RequestScheduler::is_text_only_prefill_request(
++        s.request(img_req).unwrap()
++    ));
++
++    // service_rates must exclude the 1 ms Mixed graph and price only Prefill (20 ms).
++    let (img_rate, _) = s.service_rates(s.request(img_req).unwrap());
++    let expected_rate = 151.0 / 20.0;
++    assert!(
++        (img_rate.unwrap() - expected_rate).abs() < 1e-9,
++        "vision request service rate must exclude Mixed: got {img_rate:?}, expected {expected_rate}"
++    );
++
++    // mixed_candidates must never place the vision request in prefill_slot.
++    let (values, age_price, _) = s.lane_values(0);
++    let mut mixed_out = Vec::new();
++    s.mixed_candidates(&mut mixed_out, &values, age_price, false);
++    assert!(
++        mixed_out
++            .iter()
++            .all(|candidate| candidate.prefill_slot != Some(img_req.slot as usize)),
++        "vision prefill request must not appear as a Mixed prefill lane"
++    );
++
++    // Audio-conditioned request must likewise be excluded from Mixed.
++    s.cancel(img_req).unwrap();
++    let audio_req = add(&mut s, 30, 128, 8);
++    s.slots[audio_req.slot as usize]
++        .request
++        .as_mut()
++        .unwrap()
++        .audio_slot = Some(0);
++    let (audio_rate, _) = s.service_rates(s.request(audio_req).unwrap());
++    assert!(
++        (audio_rate.unwrap() - (129.0 / 20.0)).abs() < 1e-9,
++        "audio request service rate must exclude Mixed: got {audio_rate:?}"
++    );
++    let mut audio_mixed = Vec::new();
++    s.mixed_candidates(&mut audio_mixed, &values, age_price, false);
++    assert!(
++        audio_mixed
++            .iter()
++            .all(|candidate| candidate.prefill_slot != Some(audio_req.slot as usize)),
++        "audio prefill request must not appear as a Mixed prefill lane"
++    );
++}
++
+ #[test]
+ fn short_prefill_tail_caps_service_price_on_decode_transition() {
+     let mut s = engine(4, true);
+diff --git a/helios/src/scheduler/service.rs b/helios/src/scheduler/service.rs
+index 5540f29..83ed6e0 100644
+--- a/helios/src/scheduler/service.rs
++++ b/helios/src/scheduler/service.rs
+@@ -416,7 +416,7 @@ impl RequestScheduler {
+             if prefill {
+                 let start = request.consumed_tokens as usize;
+                 if !self.mixed_prefill_catalog.is_empty()
+-                    && !request.prompt_logprobs
++                    && Self::is_text_only_prefill_request(request)
+                     && !request.deferred_prefill
+                     && !self.prefill_requires_terminal_completion_from(request, start, cut)
+                 {

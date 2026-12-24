@@ -1,3 +1,65 @@
+diff --git a/docs/TODO.txt b/docs/TODO.txt
+index 17e048f..56b7152 100644
+--- a/docs/TODO.txt
++++ b/docs/TODO.txt
+@@ -863,6 +863,15 @@
+     CUDA Green Context SM121 partitions. Close once Layer-3 exported-core
+     serving and cross-architecture CUDA runs pass.
+ 
++[ ] Qualify Mistral 5 `--expert-scale-compression csf` on registered
++    `nemochonk-nano` and `nemochonk-flash` checkpoints with matched isolated
++    native-vs-`csf` exports (same TP, graph catalog, and flags). Reconcile
++    `_NANO_CSF_DEVICE_BYTES` and `_FLASH_CSF_DEVICE_BYTES` in
++    `hyperflare_recipes/recipes/mistral5/recipe.py` (currently conservative 29%
++    modelled estimates) against measured per-rank resident deltas. Close once
++    isolated native-vs-`csf` exports and budgets are recorded in
++    `docs/models/mistral.md`.
++
+ [ ] Qualify preparation-time ConcurrentSharedExpert schedule selection
+     (`select_shared_expert_schedule` / `tune_shared_expert_schedules` in
+     `hyperflare_recipes/components/expert_overlap.py`, wired into
+diff --git a/docs/model-preparation.md b/docs/model-preparation.md
+index 7efb63e..3391f54 100644
+--- a/docs/model-preparation.md
++++ b/docs/model-preparation.md
+@@ -174,12 +174,14 @@ alongside universal `ignition` flags (`--max-concurrency`,
+   checkpoints cannot be packed into offload slabs). For multi-TP resident
+   `deepseek41` MXFP4 exports on SM120/SM121 (`lcm_shards > 1`), canonical weight
+   sharing automatically packs 2-tensor logical FP4 expert atoms while keeping
+-  per-TP CSF scales resident.
++  per-TP CSF scales resident. `mistral5` explicitly rejects combining
++  `--expert-scale-compression csf` with `--enable-offload` or
++  `--offload-extents-dir`.
+ - **`--expert-scale-compression native|csf`:** Losslessly compresses FP4
+   routed-expert block scales on SM120/SM121, keeping compressed scales resident
+   with shared per-rank expansion scratch (`deepseek41`, `kimi3`, `kimi31`
+   default to `csf`; `qwen38`, `qwen4_35b`, `step5`, `minimax_m3`, `inkling2`,
+-  `inkling2_mini` opt in).
++  `inkling2_mini`, `mistral5` opt in).
+ - **`--online-mxfp8` / `--online-mxfp8-scope`:** Converts eligible BF16
+   projections to MXFP8 at load time (scope choices are recipe-specific).
+ - **`--draft-head-quantization` / `--draft-body-quantization` /
+@@ -229,7 +231,7 @@ architecture, quirks, and qualification status):
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `gemma4` (`gemma-4-{e2b,e4b,12b,26b-a4b,31b}[-nvfp4]`) | 1, 2, 4 | 262,144 (128) | 4 / 4096 / 5 rect (derived) | Y (26B/31B) / Y / N | `--native-dense-activations` |
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `muse_glimmer` (`muse-glimmer-1.5-30b-nvfp4`) | 1, 2 | 262,144 (128; up to 1M) | 4 / 2048 / 7 packed (64, b=16, `dflash2`) | Y / Y / N | `--kv-cache-dtype`, `--language-model-only`, `--native-dense-activations` |
+ | [Gemma 4 & Muse](models/gemma4-and-muse.md) | `muse_spark` (`muse-spark-open-nvfp4`) | 8 | 262,144 (128) | 4 / 4096 / 7 packed (32, b=64) | N / Y / N | `--native-dense-activations` |
+-| [Mistral 5](models/mistral.md) | `mistral5` (`nemochonk-nano`, `mistral5`, `nemochonk-flash`, `mistral5-flash`) | 1, 2, 4 (Nano); 1*, 2*, 4, 8 (Flash) | 1,048,576 (64; 128/256/512 with DCP) | 8 / 4096 / 3 rect (64) | Y / N / N | `--packed-prefill`, `--mixed-prefill`, `--enable-offload`, `--gdp-quantization`, `--draft-head-quantization`, `--mtp-overlay`, `--mtp-local-window`, `--native-dense-activations`, `--no-stream-overlap`, `--no-context-parallel`, `--steering-sidecar` |
++| [Mistral 5](models/mistral.md) | `mistral5` (`nemochonk-nano`, `mistral5`, `nemochonk-flash`, `mistral5-flash`) | 1, 2, 4 (Nano); 1*, 2*, 4, 8 (Flash) | 1,048,576 (64; 128/256/512 with DCP) | 8 / 4096 / 3 rect (64) | Y / N / N | `--packed-prefill`, `--mixed-prefill`, `--enable-offload`, `--expert-scale-compression`, `--gdp-quantization`, `--draft-head-quantization`, `--mtp-overlay`, `--mtp-local-window`, `--native-dense-activations`, `--no-stream-overlap`, `--no-context-parallel`, `--steering-sidecar` |
+ | [Dots.OCR](models/dots_ocr.md) | `dots_ocr` (`dots-ocr`) | 1 | 16,384 (128) | 32 / 4096 / none | Y / N / N | `--online-mxfp8`, `--online-mxfp8-scope`, `--language-model-only`, `--image-concurrency`, `--native-dense-activations` |
+ | [OvisOCR3](models/ovis_ocr3.md) | `ovis_ocr3` (`ovis-ocr3`) | 1 | 32,768 (128) | 64 / 4096 / none | Y / N / N | `--online-mxfp8`, `--online-mxfp8-scope`, `--native-dense-activations` |
+ 
+diff --git a/docs/models/mistral.md b/docs/models/mistral.md
+index 5637b54..452642c 100644
+--- a/docs/models/mistral.md
++++ b/docs/models/mistral.md
+@@ -185,6 +185,7 @@
+   `--packed-prefill`, `--no-stream-overlap`, `--no-context-parallel`,
+   `--mixed-prefill`,
+   `--draft-head-quantization {nvfp4,mxfp8}`, `--gdp-quantization {mxfp8}`,
++  `--expert-scale-compression {native,csf}` (SM120/SM121 resident exports only; rejected with `--enable-offload` / `--offload-extents-dir`),
+   `--mtp-overlay PATH`, `--mtp-local-window W` (see
+   [LocalSpark MTP](#localspark-mtp)), `--enable-offload`, `--offload-only`,
+   `--offload-extents-dir`, `--offload-max-concurrency`,
 diff --git a/hyperflare_recipes/recipes/mistral5/bootstrap.py b/hyperflare_recipes/recipes/mistral5/bootstrap.py
 index 336537e..72587e8 100644
 --- a/hyperflare_recipes/recipes/mistral5/bootstrap.py
@@ -57,7 +119,7 @@ index 336537e..72587e8 100644
      if spec_ctx is not None:
          zero_tensors.append(spec_ctx.shared_conv_snapshot)
 diff --git a/hyperflare_recipes/recipes/mistral5/recipe.py b/hyperflare_recipes/recipes/mistral5/recipe.py
-index e8a8e69..a663b79 100644
+index e8a8e69..a51cb77 100644
 --- a/hyperflare_recipes/recipes/mistral5/recipe.py
 +++ b/hyperflare_recipes/recipes/mistral5/recipe.py
 @@ -33,6 +33,7 @@ from ignition.preparation.bootstrap import common_preparation_kwargs
@@ -110,24 +172,33 @@ index e8a8e69..a663b79 100644
      steering_sidecar: str | None = param(
          None,
          flag="--steering-sidecar",
-@@ -643,6 +651,12 @@ class Mistral5Parameters(RecipeParameters):
+@@ -643,6 +651,13 @@ class Mistral5Parameters(RecipeParameters):
                      "--gdp-quantization mxfp8 requires 128-aligned per-rank GDP dimensions "
                      f"(hidden={hidden_size}, wqkv_gate_rows={qkv_rows}, wo_cols={o_cols} at TP{context.world_size})"
                  )
-+        if self.expert_scale_compression.encoding is not None and (
-+            self.tiered_moe_offload.enabled or self.tiered_moe_offload.extents_dir is not None
-+        ):
-+            raise UsageError(
-+                "--expert-scale-compression csf is not supported with --enable-offload / --offload-extents-dir"
-+            )
++        if self.expert_scale_compression.encoding is not None:
++            if any(gpu.capability not in ((12, 0), (12, 1)) for gpu in context.gpus):
++                raise UsageError("--expert-scale-compression requires SM120/121 GPUs")
++            if self.tiered_moe_offload.enabled or self.tiered_moe_offload.extents_dir is not None:
++                raise UsageError(
++                    "--expert-scale-compression csf is not supported with --enable-offload / --offload-extents-dir"
++                )
          if self.tiered_moe_offload.enabled:
              if self.tiered_moe_offload.predictor_weights is not None:
                  raise UsageError(
 diff --git a/hyperflare_recipes/recipes/mistral5/weights.py b/hyperflare_recipes/recipes/mistral5/weights.py
-index 3292ee3..671625f 100644
+index 3292ee3..acb050f 100644
 --- a/hyperflare_recipes/recipes/mistral5/weights.py
 +++ b/hyperflare_recipes/recipes/mistral5/weights.py
-@@ -432,6 +432,7 @@ class Mistral5Weights:
+@@ -21,6 +21,7 @@ from hyperflare_recipes.components.weights import (
+     _aligned_range,
+     prepare_experts_weights,
+     quantize_bf16_linear_as_mxfp8,
++    retained_storage_context,
+     transient_storage_context,
+ )
+ from ignition.preparation.checkpoint import (
+@@ -432,6 +433,7 @@ class Mistral5Weights:
      allocated_bytes: int
      steering: SteeringSidecarV2 | None = None
      mapped_host_bytes: int = 0
@@ -135,7 +206,7 @@ index 3292ee3..671625f 100644
  
      @classmethod
      def load(
-@@ -444,6 +445,7 @@ class Mistral5Weights:
+@@ -444,6 +446,7 @@ class Mistral5Weights:
          prepare_b12x_moe: bool = True,
          draft_head_quantization: str | None = None,
          gdp_quantization: str | None = None,
@@ -143,7 +214,7 @@ index 3292ee3..671625f 100644
          steering_sidecar: str | Path | None = None,
          tiered_packer: TieredExpertExtentPacker | None = None,
          host_allocator: HostWeightAllocator | None = None,
-@@ -458,10 +460,17 @@ class Mistral5Weights:
+@@ -458,10 +461,21 @@ class Mistral5Weights:
              )
          if gdp_quantization not in (None, "mxfp8"):
              raise ValueError(f"gdp_quantization must be None or 'mxfp8', got {gdp_quantization!r}")
@@ -151,6 +222,10 @@ index 3292ee3..671625f 100644
 +            raise ValueError(
 +                f"expert_scale_compression must be None or 'csf', got {expert_scale_compression!r}"
 +            )
++        if expert_scale_compression is not None and not prepare_b12x_moe:
++            raise ValueError("expert_scale_compression requires prepare_b12x_moe=True")
++        if expert_scale_compression is not None and tiered_packer is not None:
++            raise ValueError("expert_scale_compression is not supported with tiered_packer")
          load_mtp = bool(include_mtp and manifest.config.mtp is not None)
          if draft_head_quantization is not None and not load_mtp:
              raise ValueError("draft_head_quantization requires include_mtp=True and an MTP-enabled config")
@@ -161,7 +236,7 @@ index 3292ee3..671625f 100644
          with Mistral5WeightLoader(
              manifest,
              device,
-@@ -471,6 +480,7 @@ class Mistral5Weights:
+@@ -471,6 +485,7 @@ class Mistral5Weights:
              mtp_overlay=mtp_overlay,
              load_mtp_indexer=load_mtp_indexer,
              progress=progress,
@@ -169,7 +244,7 @@ index 3292ee3..671625f 100644
          ) as loader:
              with transient_storage_context(core_storage):
                  embedding = loader.load_embeddings()
-@@ -550,6 +560,7 @@ class Mistral5Weights:
+@@ -550,6 +565,7 @@ class Mistral5Weights:
              allocated_bytes=allocated_tensor_bytes(device) - before,
              steering=steering,
              mapped_host_bytes=loader.mapped_host_bytes,
@@ -177,7 +252,7 @@ index 3292ee3..671625f 100644
          )
  
  
-@@ -645,6 +656,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -645,6 +661,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
          host_allocator: HostWeightAllocator | None = None,
          mtp_overlay: str | Path | None = None,
          load_mtp_indexer: bool = True,
@@ -185,7 +260,7 @@ index 3292ee3..671625f 100644
          progress=None,
      ) -> None:
          super().__init__(manifest, device, prefixes=prefixes, progress=progress)
-@@ -660,6 +672,12 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -660,6 +677,12 @@ class Mistral5WeightLoader(DirectWeightLoader):
              raise ValueError("mtp_overlay requires include_mtp=True")
          self.mtp_overlay = None if mtp_overlay is None else Path(mtp_overlay).expanduser().resolve()
          self.load_mtp_indexer = bool(load_mtp_indexer)
@@ -198,52 +273,85 @@ index 3292ee3..671625f 100644
          self._overlay_keys: set[str] = set()
          self._overlay_storage_ptrs: set[int] = set()
          self._overlay_copied_bytes: int = 0
-@@ -1159,6 +1177,40 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1159,6 +1182,66 @@ class Mistral5WeightLoader(DirectWeightLoader):
          w2 = self.load_mxfp8_linear(f"{base}.w2", columns=inter_range, temporary=temporary)
          return UngatedMLPWeights(w1=w1, w2=w2)
  
++    @staticmethod
++    def _aligned_csf_scale_scratch_dims(local: int, latent: int) -> tuple[int, int, int, int]:
++        return (
++            (local + 127) // 128 * 128,
++            ((latent // 32) + 3) // 4 * 4,
++            (latent + 127) // 128 * 128,
++            ((local // 32) + 3) // 4 * 4,
++        )
++
 +    def _get_expert_scale_scratch(
 +        self, count: int, latent: int, local: int, *, temporary: bool = False
 +    ) -> tuple[torch.Tensor, torch.Tensor]:
 +        """Allocate (once) and slice shared caller-owned MXFP4 CSF expansion buffers."""
++        w1_need_rows, w1_need_cols, w2_need_rows, w2_need_cols = (
++            self._aligned_csf_scale_scratch_dims(local, latent)
++        )
++        w1_shape = (count, w1_need_rows, w1_need_cols)
++        w2_shape = (count, w2_need_rows, w2_need_cols)
++        if temporary:
++            return (
++                torch.empty(w1_shape, dtype=torch.uint8, device=self.device),
++                torch.empty(w2_shape, dtype=torch.uint8, device=self.device),
++            )
 +        if self._expert_scale_scratch is None:
 +            moe_cfg = self.config.moe
 +            max_experts = moe_cfg.num_experts
-+            if hasattr(self.config, "local_expert_intermediate_for_block"):
-+                max_local = self.config.local_expert_intermediate_for_block(None, self.shard)
-+            else:
-+                max_local = moe_cfg.expert_hidden_dim // self.shard.world_size
-+            w1_rows = (max_local + 127) // 128 * 128
-+            w1_cols = ((latent // 32) + 3) // 4 * 4
-+            w2_rows = (latent + 127) // 128 * 128
-+            w2_cols = ((max_local // 32) + 3) // 4 * 4
-+            # Allocate mutable expansion scratch directly (outside
-+            # PersistentTensorArena) so export_zero_ranges never aliases
-+            # neighboring weight slabs and disposable replay can poison it.
-+            self._expert_scale_scratch = (
-+                torch.empty((max_experts, w1_rows, w1_cols), dtype=torch.uint8, device=self.device),
-+                torch.empty((max_experts, w2_rows, w2_cols), dtype=torch.uint8, device=self.device),
++            first, last = self.shard.partition(moe_cfg.expert_hidden_dim, alignment=128)
++            max_local = last - first
++            max_w1_rows, _, _, max_w2_cols = self._aligned_csf_scale_scratch_dims(
++                max_local, latent
 +            )
++            # Allocate shared mutable expansion scratch inside retained_storage_context()
++            # so it lives outside both strict CoreStorage.transient() and
++            # PersistentTensorArena (no export_zero_ranges slab aliasing, safe for
++            # disposable-replay sentinel poisoning).
++            with retained_storage_context():
++                self._expert_scale_scratch = (
++                    torch.empty(
++                        (max_experts, max_w1_rows, w1_need_cols),
++                        dtype=torch.uint8,
++                        device=self.device,
++                    ),
++                    torch.empty(
++                        (max_experts, w2_need_rows, max_w2_cols),
++                        dtype=torch.uint8,
++                        device=self.device,
++                    ),
++                )
 +        w1_buf, w2_buf = self._expert_scale_scratch
-+        w1_need = count * ((local + 127) // 128 * 128) * (((latent // 32) + 3) // 4 * 4)
-+        w2_need = count * ((latent + 127) // 128 * 128) * (((local // 32) + 3) // 4 * 4)
++        w1_need = count * w1_need_rows * w1_need_cols
++        w2_need = count * w2_need_rows * w2_need_cols
 +        if w1_need > w1_buf.numel() or w2_need > w2_buf.numel():
 +            raise ValueError(
 +                f"expert_scale_scratch too small for (count={count}, latent={latent}, local={local})"
 +            )
 +        return (
-+            w1_buf.reshape(-1)[:w1_need].view(count, (local + 127) // 128 * 128, ((latent // 32) + 3) // 4 * 4),
-+            w2_buf.reshape(-1)[:w2_need].view(count, (latent + 127) // 128 * 128, ((local // 32) + 3) // 4 * 4),
++            w1_buf.reshape(-1)[:w1_need].view(w1_shape),
++            w2_buf.reshape(-1)[:w2_need].view(w2_shape),
 +        )
 +
      def load_routed_experts(
          self,
          prefix: str,
-@@ -1181,11 +1233,13 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1181,11 +1264,20 @@ class Mistral5WeightLoader(DirectWeightLoader):
  
          # b12x W4A8 preparation repacks logical FP4 weights and UE8M0 scales in place,
          # so the buffers must reside in persistent storage unless the caller marks them temporary.
-+        use_csf = bool(prepare_b12x and getattr(self, "expert_scale_compression", None) == "csf")
++        if self.expert_scale_compression is not None and not prepare_b12x:
++            raise ValueError("expert_scale_compression requires prepare_b12x=True")
++        use_csf = bool(prepare_b12x and self.expert_scale_compression == "csf")
++        if use_csf:
++            from hyperflare_recipes.components.sm103 import is_sm103
++
++            if is_sm103(self.device):
++                raise ValueError("SM103 FP4 experts do not support load-time scale compression")
          alloc = torch.empty if temporary else persistent_empty
 +        scale_alloc = torch.empty if (temporary or use_csf) else persistent_empty
          w1 = alloc((count, local, latent // 2), dtype=torch.uint8, device=self.device)
@@ -255,7 +363,7 @@ index 3292ee3..671625f 100644
  
          flush_stride = 64
          for idx, expert in enumerate(ids):
-@@ -1225,14 +1279,23 @@ class Mistral5WeightLoader(DirectWeightLoader):
+@@ -1225,10 +1317,18 @@ class Mistral5WeightLoader(DirectWeightLoader):
              if clamp_scale is not None
              else moe.ActivationSpec(mode="a8", nonlinearity="relu2", io_dtype=torch.bfloat16)
          )
@@ -273,15 +381,8 @@ index 3292ee3..671625f 100644
 +            **plan_kwargs,
          )
          ones_cpu = torch.ones((count,), dtype=torch.float32, device=self.device)
--        ones = ones_cpu if temporary else persistent_copy(ones_cpu)
--        record_numeric_tensor(ones)
-+        ones = ones_cpu if (temporary or use_csf) else persistent_copy(ones_cpu)
-+        if not use_csf:
-+            record_numeric_tensor(ones)
-         packed = moe.PackedWeights(
-             w13=w1,
-             w2=w2,
-@@ -1245,6 +1308,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
+         ones = ones_cpu if temporary else persistent_copy(ones_cpu)
+@@ -1245,6 +1345,7 @@ class Mistral5WeightLoader(DirectWeightLoader):
              plan=plan,
              weights=packed,
              allocate=None if temporary else persistent_empty,
@@ -289,12 +390,21 @@ index 3292ee3..671625f 100644
          )
  
      def load_latent_moe(
+@@ -1270,6 +1371,8 @@ class Mistral5WeightLoader(DirectWeightLoader):
+             if with_shortcut
+             else None
+         )
++        if tiered_packer is not None and self.expert_scale_compression is not None:
++            raise ValueError("expert_scale_compression is not supported with tiered_packer")
+         gate = self.load_bf16_linear(f"{prefix}.gate", temporary=temporary)
+         router_biases = (
+             self.load_tensor(f"{prefix}.router_biases", temporary=temporary)
 diff --git a/tests/mistral5/test_csf_scales.py b/tests/mistral5/test_csf_scales.py
 new file mode 100644
-index 0000000..afb6804
+index 0000000..23c3ec2
 --- /dev/null
 +++ b/tests/mistral5/test_csf_scales.py
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,379 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -302,6 +412,7 @@ index 0000000..afb6804
 +
 +from __future__ import annotations
 +
++import os
 +from dataclasses import replace
 +from types import SimpleNamespace
 +
@@ -438,3 +549,238 @@ index 0000000..afb6804
 +    assert loader._expert_scale_scratch is not None
 +    assert tuple(loader._expert_scale_scratch[0].shape) == (512, 3584, 48)
 +    assert tuple(loader._expert_scale_scratch[1].shape) == (512, 1536, 112)
++
++
++def test_csf_scale_scratch_uses_retained_context_and_temporary_uncached(monkeypatch: pytest.MonkeyPatch) -> None:
++    from contextlib import contextmanager
++
++    entered = {"count": 0}
++
++    @contextmanager
++    def _fake_retained():
++        entered["count"] += 1
++        yield
++
++    monkeypatch.setattr(m5_weights, "retained_storage_context", _fake_retained)
++
++    loader = object.__new__(m5_weights.Mistral5WeightLoader)
++    loader.config = _synthetic_flash_cfg()
++    loader.shard = TensorParallelShard(0, 2)
++    loader.device = torch.device("cpu")
++    loader.expert_scale_compression = "csf"
++    loader._expert_scale_scratch = None
++
++    # temporary=True must NOT allocate inside retained_storage_context or cache.
++    tmp_w1, tmp_w2 = loader._get_expert_scale_scratch(2, 1536, 3584, temporary=True)
++    assert tuple(tmp_w1.shape) == (2, 3584, 48)
++    assert tuple(tmp_w2.shape) == (2, 1536, 112)
++    assert entered["count"] == 0
++    assert loader._expert_scale_scratch is None
++
++    # temporary=False must allocate shared scratch inside retained_storage_context.
++    s_w1, s_w2 = loader._get_expert_scale_scratch(2, 1536, 3584, temporary=False)
++    assert entered["count"] == 1
++    assert loader._expert_scale_scratch is not None
++    assert s_w1.untyped_storage().data_ptr() == loader._expert_scale_scratch[0].untyped_storage().data_ptr()
++    assert s_w2.untyped_storage().data_ptr() == loader._expert_scale_scratch[1].untyped_storage().data_ptr()
++
++
++def test_csf_rejects_sm103_and_invalid_loader_combos(monkeypatch: pytest.MonkeyPatch) -> None:
++    ckpt = {c.alias: c for c in RECIPE.checkpoints}["nemochonk-flash"]
++    sm103 = SimpleNamespace(name="NVIDIA GB300", total_bytes=270 << 30, capability=(10, 3), integrated=False)
++    ctx_sm103 = ParameterContext(recipe=RECIPE, checkpoint=ckpt, world_size=4, gpus=(sm103,) * 4)
++    p_csf = replace(
++        RECIPE.parameters,
++        expert_scale_compression=ExpertScaleCompressionParameters(encoding="csf"),
++    )
++    with pytest.raises(UsageError, match="SM120/121"):
++        p_csf.validate(ctx_sm103)
++
++    # load_routed_experts fails closed when prepare_b12x=False or on SM103.
++    loader = object.__new__(m5_weights.Mistral5WeightLoader)
++    loader.config = _synthetic_flash_cfg()
++    loader.shard = TensorParallelShard(0, 2)
++    loader.device = torch.device("cpu")
++    loader._require_open = lambda: None
++    loader.expert_scale_compression = "csf"
++    with pytest.raises(ValueError, match="prepare_b12x"):
++        loader.load_routed_experts("layers.5", expert_ids=[0], prepare_b12x=False)
++
++    monkeypatch.setattr("hyperflare_recipes.components.sm103.is_sm103", lambda _d: True)
++    with pytest.raises(ValueError, match="SM103"):
++        loader.load_routed_experts("layers.5", expert_ids=[0], prepare_b12x=True)
++
++    # Mistral5Weights.load fails closed on prepare_b12x_moe=False and tiered_packer.
++    with pytest.raises(ValueError, match="prepare_b12x_moe"):
++        m5_weights.Mistral5Weights.load(
++            None,
++            torch.device("cpu"),
++            shard=TensorParallelShard(0, 2),
++            prepare_b12x_moe=False,
++            expert_scale_compression="csf",
++        )
++    with pytest.raises(ValueError, match="tiered_packer"):
++        m5_weights.Mistral5Weights.load(
++            None,
++            torch.device("cpu"),
++            shard=TensorParallelShard(0, 2),
++            tiered_packer=object(),
++            expert_scale_compression="csf",
++        )
++
++
++def test_mistral5_weight_loader_init_csf_and_direct_tiered_packer_rejection(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    """Exercise Mistral5WeightLoader.__init__ directly with expert_scale_compression='csf'."""
++    manifest = SimpleNamespace(
++        config=SimpleNamespace(
++            validate_shard=lambda _shard: None,
++            moe=SimpleNamespace(shared_intermediate_dim=0),
++            mtp=None,
++        )
++    )
++    loader = m5_weights.Mistral5WeightLoader(
++        manifest,
++        torch.device("cpu"),
++        shard=TensorParallelShard(0, 2),
++        expert_scale_compression="csf",
++    )
++    assert loader.expert_scale_compression == "csf"
++    with pytest.raises(ValueError, match="expert_scale_compression"):
++        m5_weights.Mistral5WeightLoader(
++            manifest,
++            torch.device("cpu"),
++            shard=TensorParallelShard(0, 2),
++            expert_scale_compression="invalid",
++        )
++    monkeypatch.setattr(loader, "load_dense_ffn", lambda *_a, **_kw: None)
++    with pytest.raises(ValueError, match="tiered_packer"):
++        loader.load_latent_moe(
++            "layers.5",
++            expert_ids=[0],
++            prepare_b12x=True,
++            tiered_packer=object(),
++            moe_layer_idx=0,
++            with_wide_residual=False,
++            with_shortcut=False,
++        )
++
++
++@pytest.mark.skipif(
++    os.environ.get("FLARE_RUN_CUDA_TESTS") != "1"
++    or not torch.cuda.is_available()
++    or torch.cuda.get_device_capability() not in ((12, 0), (12, 1)),
++    reason="SM120/SM121 CUDA test for Mistral 5 CSF CoreStorage.transient() and scratch poisoning",
++)
++def test_mistral5_csf_core_storage_transient_and_poisoned_scratch_cuda() -> None:
++    """Verify strict CoreStorage.transient() exit, native-vs-CSF parity, and scratch poisoning."""
++    from b12x.moe import fused_moe as moe
++    from b12x.preparation import PreparationSession, PreparedCall
++    from hyperflare_recipes.components.weights import transient_storage_context
++    from ignition.preparation.core_storage import CoreStorage
++
++    device = torch.device("cuda", 0)
++    e, latent, inter, top_k, num_tokens = 16, 1536, 512, 4, 16
++    torch.manual_seed(638)
++
++    class _FakeSession:
++        def flush(self) -> None:
++            pass
++
++    shard = TensorParallelShard(0, 2)
++    sources = {}
++    for exp in range(e):
++        ep = f"layers.5.experts.{exp}"
++        sources[f"{ep}.w1.weight"] = torch.randint(0, 256, (inter, latent // 2), dtype=torch.uint8)
++        sources[f"{ep}.w1.weight_scale"] = torch.randint(115, 123, (inter, latent // 32), dtype=torch.uint8)
++        sources[f"{ep}.w2.weight"] = torch.randint(0, 256, (latent, inter // 2), dtype=torch.uint8)
++        sources[f"{ep}.w2.weight_scale"] = torch.randint(115, 123, (latent, inter // 32), dtype=torch.uint8)
++
++    cfg = SimpleNamespace(
++        moe=SimpleNamespace(num_experts=e, expert_latent_dim=latent, expert_hidden_dim=inter),
++        squared_relu_tanh_clamp_scale=16.0,
++    )
++
++    def _load(encoding: str | None, core_storage: CoreStorage):
++        loader = object.__new__(m5_weights.Mistral5WeightLoader)
++        loader.config = cfg
++        loader.shard = shard
++        loader.device = device
++        loader._session = _FakeSession()
++        loader._open = True
++        loader._copy = lambda dst, src, numeric=True: dst.copy_(src.to(dst.device))
++        loader._require_open = lambda: None
++        loader.expert_scale_compression = encoding
++        loader._expert_scale_scratch = None
++        loader._sources = sources
++        with transient_storage_context(core_storage):
++            experts = loader.load_routed_experts("layers.5", prepare_b12x=True, temporary=False)
++        return experts, loader._expert_scale_scratch
++
++    with CoreStorage(device=0) as core_storage:
++        native_experts, _ = _load(None, core_storage)
++        csf_experts, scratch = _load("csf", core_storage)
++        assert scratch is not None
++        # Poison shared disposable scratch with 0xFF before replay to prove CSF
++        # expansion overwrites every consumed byte.
++        scratch[0].fill_(0xFF)
++        scratch[1].fill_(0xFF)
++
++        x = torch.randn(num_tokens, latent, dtype=torch.bfloat16, device=device)
++        logits = torch.randn(num_tokens, e, dtype=torch.float32, device=device)
++        vals, ids = torch.topk(logits, top_k, dim=-1)
++        weights = torch.softmax(vals, dim=-1).float()
++        ids = ids.to(torch.int32)
++
++        def _exec(experts):
++            out = torch.empty(num_tokens, latent, dtype=torch.bfloat16, device=device)
++            plan = moe.plan_execution(
++                experts=experts,
++                capacity=moe.ExecutionCapacity(max_tokens=num_tokens, top_k=top_k),
++                routing=moe.RoutingSpec(deterministic_output=True),
++            )
++
++            def primer(state):
++                sc = tuple(
++                    torch.empty(spec.shape, dtype=spec.dtype, device=spec.device)
++                    for spec in state.scratch.scratch_specs()
++                )
++                bd = state.bind(
++                    a=x,
++                    experts=experts,
++                    topk_ids=ids,
++                    topk_weights=weights,
++                    output=out,
++                    scratch=sc,
++                    input_scales_static=True,
++                )
++                return PreparedCall(run=lambda: state.run(bd), owners=(sc, bd))
++
++            with PreparationSession(device=device, autotune=False, compile_workers=0) as session:
++                session.prepare((plan.request(name=f"csf638-{id(experts)}", prepare_call=primer),))
++                run_sc = tuple(
++                    torch.empty(spec.shape, dtype=spec.dtype, device=device)
++                    for spec in plan.scratch_specs()
++                )
++                session.freeze()
++                bd = moe.bind(
++                    plan,
++                    a=x,
++                    topk_ids=ids,
++                    topk_weights=weights,
++                    output=out,
++                    scratch=run_sc,
++                    input_scales_static=True,
++                )
++                moe.run(binding=bd)
++                torch.cuda.synchronize()
++            return out.clone()
++
++        ref = _exec(native_experts)
++        cand = _exec(csf_experts)
++        assert torch.isfinite(ref).all() and torch.isfinite(cand).all()
++        diff = (cand.float() - ref.float()).abs()
++        assert diff.max().item() == 0.0 or (
++            diff.norm().item() / ref.float().norm().clamp_min(1e-12).item() <= 1e-2
++        )

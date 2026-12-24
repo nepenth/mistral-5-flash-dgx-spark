@@ -1,5 +1,42 @@
+diff --git a/docs/csf-scale-blocks.md b/docs/csf-scale-blocks.md
+index 86c7c63f..9abbf159 100644
+--- a/docs/csf-scale-blocks.md
++++ b/docs/csf-scale-blocks.md
+@@ -78,9 +78,11 @@ base and writes the slab encoding with exact exceptions; the result then
+ follows the slab path above. The prepared experts keep only the compressed
+ scales and the shared scratch. Gated MXFP4 A8/A16, gated NVFP4 A4/A16,
+ ungated ReLU2 NVFP4 A4, and 128-aligned ungated ReLU2/`clamped_relu2` MXFP4 A8
+-experts (`clamped_relu2` supports asymmetric Phase-2 inline CSF
+-`csf_inline_phase2=True` on SM121 at `M >= 24`, keeping Phase 1 on materialized
+-scales; `relu2` A8 uses `csf_inline_scales=False`)
++experts (`clamped_relu2` enables full Phase-1+Phase-2 inline CSF
++`csf_inline_scales=True` on SM121 within the eligible dynamic/packed band, with
++Phase-2-only fallback `csf_inline_phase2=True` at `M >= 24` when full inline is
++declined; SM120 retains expanded scales and `relu2` A8 uses
++`csf_inline_scales=False`)
+ are supported. Encoding sizes its exception stream with one host
+ synchronization, so it runs during loading, never during graph capture.
+ 
+diff --git a/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py b/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
+index a7f80b62..80c06527 100644
+--- a/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
++++ b/flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py
+@@ -2931,9 +2931,12 @@ class MoEDynamicKernelBackend:
+             n = w1_rows // 2 if self.is_gated else w1_rows
+             sections = 2 if self.is_gated else 1
+             destination = 3 if self.w4a8_n64_repacked else 2
++            w1_plane_rows = (
++                ((w1_rows + 255) // 256) * 256 if destination == 2 else w1_rows
++            )
+             if cutlass.const_expr(self.csf_inline_scales):
+                 self.csf_w13_reader = CsfInlineReader(
+-                    (w1_rows, h // 32, 1, 9, n, h // 32, e, 8, 1, destination, sections)
++                    (w1_plane_rows, h // 32, 1, 9, n, h // 32, e, 8, 1, destination, sections)
+                 )
+             self.csf_down_reader = CsfInlineReader(
+                 (h, n // 32, 1, 9, h, n // 32, e, 8, 1, destination, 1)
 diff --git a/flashinfer/experimental/b12x/moe/_shared/kernels/w4a8_phase1.py b/flashinfer/experimental/b12x/moe/_shared/kernels/w4a8_phase1.py
-index 7b5436b8a..1d5580334 100644
+index 7b5436b8..7a3f9fb8 100644
 --- a/flashinfer/experimental/b12x/moe/_shared/kernels/w4a8_phase1.py
 +++ b/flashinfer/experimental/b12x/moe/_shared/kernels/w4a8_phase1.py
 @@ -770,8 +770,14 @@ class W4A8MaterializedPhase1Kernel:
@@ -27,20 +64,30 @@ index 7b5436b8a..1d5580334 100644
          )
  
          if cutlass.const_expr(self.w4a8_trellis):
-@@ -1680,26 +1686,38 @@ class W4A8MaterializedPhase1Kernel:
+@@ -1539,6 +1545,7 @@ class W4A8MaterializedPhase1Kernel:
+                     tid,
+                 )
+         elif cutlass.const_expr(self.n64_repacked):
++            assert self.is_gated, "n64_repacked requires gated activation"
+             total_k32 = input_k128_tiles * Int32(4)
+             if cutlass.const_expr(
+                 self.use_tma_b and (self.tile_n == 64 or not self.n64_tail)
+@@ -1680,26 +1687,28 @@ class W4A8MaterializedPhase1Kernel:
                          if cutlass.const_expr(k_half_const == 0) or k_half == Int32(0):
                              physical_tile = output_tile >> Int32(1)
                              half_arg = output_tile & Int32(1)
--                            self.csf_reader.stage_compact_1bit_codes_tma(
--                                w13_sfb_rp.iterator,
--                                expert_idx,
--                                gate_sfb_base,
++                            gate_section = Int32(1) if cutlass.const_expr(self.is_gated) else Int32(0)
+                             self.csf_reader.stage_compact_1bit_codes_tma(
+                                 w13_sfb_rp.iterator,
+                                 expert_idx,
+                                 gate_sfb_base,
 -                                (Int32(1), physical_tile, k128_slice),
--                                mbar_u32,
--                                half_idx=half_arg,
--                                l2_policy=l2_policy,
--                                codes_base=hoisted_gate_csf_codes_base,
--                            )
++                                (gate_section, physical_tile, k128_slice),
+                                 mbar_u32,
+                                 half_idx=half_arg,
+                                 l2_policy=l2_policy,
+                                 codes_base=hoisted_gate_csf_codes_base,
+                             )
 -                            self.csf_reader.stage_compact_1bit_codes_tma(
 -                                w13_sfb_rp.iterator,
 -                                expert_idx,
@@ -55,128 +102,43 @@ index 7b5436b8a..1d5580334 100644
 +                                self.csf_reader.stage_compact_1bit_codes_tma(
 +                                    w13_sfb_rp.iterator,
 +                                    expert_idx,
-+                                    gate_sfb_base,
-+                                    (Int32(1), physical_tile, k128_slice),
-+                                    mbar_u32,
-+                                    half_idx=half_arg,
-+                                    l2_policy=l2_policy,
-+                                    codes_base=hoisted_gate_csf_codes_base,
-+                                )
-+                                self.csf_reader.stage_compact_1bit_codes_tma(
-+                                    w13_sfb_rp.iterator,
-+                                    expert_idx,
 +                                    up_sfb_base,
 +                                    (Int32(0), physical_tile, k128_slice),
 +                                    mbar_u32,
 +                                    half_idx=half_arg,
 +                                    l2_policy=l2_policy,
 +                                    codes_base=hoisted_up_csf_codes_base,
-+                                )
-+                            else:
-+                                self.csf_reader.stage_compact_1bit_codes_tma(
-+                                    w13_sfb_rp.iterator,
-+                                    expert_idx,
-+                                    gate_sfb_base,
-+                                    (Int32(0), physical_tile, k128_slice),
-+                                    mbar_u32,
-+                                    half_idx=half_arg,
-+                                    l2_policy=l2_policy,
-+                                    codes_base=hoisted_gate_csf_codes_base,
 +                                )
              else:
                  mbar_u32 = None
                  if cutlass.const_expr(self.use_tma_b):
-@@ -1766,18 +1784,51 @@ class W4A8MaterializedPhase1Kernel:
+@@ -1765,8 +1774,8 @@ class W4A8MaterializedPhase1Kernel:
+                     or k_half_const == 0
                  ) or k_half == Int32(0):
                      if cutlass.const_expr(self.csf_inline):
-                         # Warp 0 stages gate (section=1) and warp 1 stages up (section=0)
+-                        # Warp 0 stages gate (section=1) and warp 1 stages up (section=0)
 -                        # in a single unified path so stage_compact_1bit is emitted once.
--                        if tid < Int32(64):
--                            is_up = tid >> Int32(5)
-+                        # for gated activations; ungated uses section=0 with warp 0 only.
-+                        if cutlass.const_expr(self.is_gated):
-+                            if tid < Int32(64):
-+                                is_up = tid >> Int32(5)
-+                                if cutlass.const_expr(self._use_tma_csf_codes):
-+                                    self.csf_reader.stage_compact_1bit_exceptions(
-+                                        w13_sfb_rp.iterator,
-+                                        gate_sfb_base + is_up * Int32(self.sfb_bytes),
-+                                        tid & Int32(31),
-+                                        k128_slice,
-+                                        bounds_smem=gate_bounds_smem
-+                                        + is_up
-+                                        * Int32(self.csf_reader.compact_1bit_bounds_bytes),
-+                                    )
-+                                else:
-+                                    physical_tile = (
-+                                        output_tile >> Int32(1)
-+                                        if cutlass.const_expr(self.tile_n == 64)
-+                                        else output_tile
-+                                    )
-+                                    half_arg = (
-+                                        output_tile & Int32(1)
-+                                        if cutlass.const_expr(self.tile_n == 64)
-+                                        else None
-+                                    )
-+                                    self.csf_reader.stage_compact_1bit(
-+                                        w13_sfb_rp.iterator,
-+                                        expert_idx,
-+                                        gate_sfb_base + is_up * Int32(self.sfb_bytes),
-+                                        tid & Int32(31),
-+                                        (Int32(1) - is_up, physical_tile, k128_slice),
-+                                        bounds_smem=gate_bounds_smem
-+                                        + is_up
-+                                        * Int32(self.csf_reader.compact_1bit_bounds_bytes),
-+                                        half_idx=half_arg,
-+                                        codes_base=hoisted_csf_codes_base,
-+                                    )
-+                        elif tid < Int32(32):
++                        # n64_repacked is gated-only: warp 0 stages gate (section=1)
++                        # and warp 1 stages up (section=0).
+                         if tid < Int32(64):
+                             is_up = tid >> Int32(5)
                              if cutlass.const_expr(self._use_tma_csf_codes):
-                                 self.csf_reader.stage_compact_1bit_exceptions(
-                                     w13_sfb_rp.iterator,
--                                    gate_sfb_base + is_up * Int32(self.sfb_bytes),
--                                    tid & Int32(31),
-+                                    gate_sfb_base,
-+                                    tid,
-                                     k128_slice,
--                                    bounds_smem=gate_bounds_smem
--                                    + is_up
--                                    * Int32(self.csf_reader.compact_1bit_bounds_bytes),
-+                                    bounds_smem=gate_bounds_smem,
-                                 )
-                             else:
-                                 physical_tile = (
-@@ -1793,12 +1844,10 @@ class W4A8MaterializedPhase1Kernel:
-                                 self.csf_reader.stage_compact_1bit(
-                                     w13_sfb_rp.iterator,
-                                     expert_idx,
--                                    gate_sfb_base + is_up * Int32(self.sfb_bytes),
--                                    tid & Int32(31),
--                                    (Int32(1) - is_up, physical_tile, k128_slice),
--                                    bounds_smem=gate_bounds_smem
--                                    + is_up
--                                    * Int32(self.csf_reader.compact_1bit_bounds_bytes),
-+                                    gate_sfb_base,
-+                                    tid,
-+                                    (Int32(0), physical_tile, k128_slice),
-+                                    bounds_smem=gate_bounds_smem,
-                                     half_idx=half_arg,
-                                     codes_base=hoisted_csf_codes_base,
-                                 )
-@@ -1970,26 +2019,38 @@ class W4A8MaterializedPhase1Kernel:
+@@ -1970,26 +1979,28 @@ class W4A8MaterializedPhase1Kernel:
                          if cutlass.const_expr(k_half_const == 0) or k_half == Int32(0):
                              physical_tile = output_tile >> Int32(1)
                              half_arg = output_tile & Int32(1)
--                            self.csf_reader.stage_compact_1bit_codes_tma(
--                                w13_sfb_rp.iterator,
--                                expert_idx,
--                                gate_sfb_base,
++                            gate_section = Int32(1) if cutlass.const_expr(self.is_gated) else Int32(0)
+                             self.csf_reader.stage_compact_1bit_codes_tma(
+                                 w13_sfb_rp.iterator,
+                                 expert_idx,
+                                 gate_sfb_base,
 -                                (Int32(1), physical_tile, k128_slice),
--                                mbar_u32,
--                                half_idx=half_arg,
--                                l2_policy=l2_policy,
--                                codes_base=hoisted_gate_csf_codes_base,
--                            )
++                                (gate_section, physical_tile, k128_slice),
+                                 mbar_u32,
+                                 half_idx=half_arg,
+                                 l2_policy=l2_policy,
+                                 codes_base=hoisted_gate_csf_codes_base,
+                             )
 -                            self.csf_reader.stage_compact_1bit_codes_tma(
 -                                w13_sfb_rp.iterator,
 -                                expert_idx,
@@ -191,16 +153,6 @@ index 7b5436b8a..1d5580334 100644
 +                                self.csf_reader.stage_compact_1bit_codes_tma(
 +                                    w13_sfb_rp.iterator,
 +                                    expert_idx,
-+                                    gate_sfb_base,
-+                                    (Int32(1), physical_tile, k128_slice),
-+                                    mbar_u32,
-+                                    half_idx=half_arg,
-+                                    l2_policy=l2_policy,
-+                                    codes_base=hoisted_gate_csf_codes_base,
-+                                )
-+                                self.csf_reader.stage_compact_1bit_codes_tma(
-+                                    w13_sfb_rp.iterator,
-+                                    expert_idx,
 +                                    up_sfb_base,
 +                                    (Int32(0), physical_tile, k128_slice),
 +                                    mbar_u32,
@@ -208,21 +160,10 @@ index 7b5436b8a..1d5580334 100644
 +                                    l2_policy=l2_policy,
 +                                    codes_base=hoisted_up_csf_codes_base,
 +                                )
-+                            else:
-+                                self.csf_reader.stage_compact_1bit_codes_tma(
-+                                    w13_sfb_rp.iterator,
-+                                    expert_idx,
-+                                    gate_sfb_base,
-+                                    (Int32(0), physical_tile, k128_slice),
-+                                    mbar_u32,
-+                                    half_idx=half_arg,
-+                                    l2_policy=l2_policy,
-+                                    codes_base=hoisted_gate_csf_codes_base,
-+                                )
              else:
                  self._stage_b_half_k64(
                      w13_rp,
-@@ -2040,17 +2101,50 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2040,17 +2051,50 @@ class W4A8MaterializedPhase1Kernel:
              ):
                  if cutlass.const_expr(self.csf_inline):
                      if cutlass.const_expr(k_half_const == 0) or k_half == Int32(0):
@@ -280,7 +221,7 @@ index 7b5436b8a..1d5580334 100644
                                  )
                              else:
                                  physical_tile = (
-@@ -2066,12 +2160,10 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2066,12 +2110,10 @@ class W4A8MaterializedPhase1Kernel:
                                  self.csf_reader.stage_compact_1bit(
                                      w13_sfb_rp.iterator,
                                      expert_idx,
@@ -297,7 +238,7 @@ index 7b5436b8a..1d5580334 100644
                                      half_idx=half_arg,
                                      codes_base=hoisted_csf_codes_base,
                                  )
-@@ -2309,7 +2401,8 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2309,7 +2351,8 @@ class W4A8MaterializedPhase1Kernel:
          )
          if cutlass.const_expr(self.csf_inline and preloaded_csf_pair_bases is None):
              # All 128 threads cooperatively prefetch gate (warps 0+2) and up
@@ -307,7 +248,7 @@ index 7b5436b8a..1d5580334 100644
              # When fast_m128_src is set this shares its CTA sync_threads().
              section_expert_pf = expert_idx * Int32(self.csf_reader.plane.sections)
              csf_tile_pf = (
-@@ -2317,18 +2410,29 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2317,18 +2360,29 @@ class W4A8MaterializedPhase1Kernel:
                  if cutlass.const_expr(self.tile_n == 64)
                  else output_tile
              )
@@ -349,7 +290,7 @@ index 7b5436b8a..1d5580334 100644
          hoisted_a_ptrs = None
          hoisted_a_dst0 = Int32(0)
          hoisted_sfa_ptr = Int64(0)
-@@ -2504,19 +2608,31 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2504,19 +2558,31 @@ class W4A8MaterializedPhase1Kernel:
                  else output_tile
              )
              if cutlass.const_expr(self._use_tma_csf_codes):
@@ -393,7 +334,7 @@ index 7b5436b8a..1d5580334 100644
  
          input_k64_tiles = input_k128_tiles * Int32(2)
          preload_slices = (
-@@ -2583,20 +2699,32 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2583,20 +2649,32 @@ class W4A8MaterializedPhase1Kernel:
                  else output_tile
              )
              if cutlass.const_expr(self.tile_n == 64):
@@ -431,7 +372,7 @@ index 7b5436b8a..1d5580334 100644
                  csf_r0 = (warp_n * Int32(4) + (lane & Int32(1))) * Int32(8) + q
                  csf_pair_bases = self.csf_reader.load_lane_pair_bases_packed(
                      w13_sfb_rp.iterator,
-@@ -2611,22 +2739,32 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2611,22 +2689,32 @@ class W4A8MaterializedPhase1Kernel:
                          csf_nr = Int32(64)
              else:
                  csf_r0 = (warp_n << Int32(5)) + q
@@ -480,7 +421,7 @@ index 7b5436b8a..1d5580334 100644
                  if cutlass.const_expr(self.n64_tail):
                      if csf_output_tile == intermediate_tiles - Int32(1):
                          csf_nr = Int32(64)
-@@ -2785,29 +2923,51 @@ class W4A8MaterializedPhase1Kernel:
+@@ -2785,70 +2873,51 @@ class W4A8MaterializedPhase1Kernel:
                          if cutlass.const_expr(k_half == 0):
                              if cutlass.const_expr(self.csf_inline):
                                  if cutlass.const_expr(self.tile_n == 64):
@@ -518,7 +459,55 @@ index 7b5436b8a..1d5580334 100644
 +                                            )
 +                                            + (warp_n << Int32(4)),
 +                                            warp_rows=16,
-+                                        )
+                                         )
+-                                        + (warp_n << Int32(4)),
+-                                        warp_rows=16,
+-                                    )
+-                                else:
+-                                    up_bounds_cur = gate_bounds_smem + Int32(
+-                                        self.csf_reader.compact_1bit_bounds_bytes
+-                                    )
+-                                    r0_cur = (warp_n << Int32(5)) + q
+-                                    self.csf_reader.decode_compact_1bit_words(
+-                                        w13_sfb_rp.iterator,
+-                                        gate_sfb_base,
+-                                        gate_bounds_smem,
+-                                        k128_iter,
+-                                        csf_gate_bases,
+-                                        r0_cur,
+-                                        gate_scale_words,
+-                                        row_stride=8,
+-                                        n_fragments=4,
+-                                        nr=csf_nr
+-                                        if cutlass.const_expr(self.n64_tail)
+-                                        else None,
+-                                        aligned_v4_codes=True,
+-                                        hoist_bounds=True,
+-                                        branchless=self.csf_inline_branchless,
+-                                        compact_patch=self.icache_v2,
+-                                        warp_row_lo=warp_n << Int32(5),
+-                                        warp_rows=32,
+-                                    )
+-                                    self.csf_reader.decode_compact_1bit_words(
+-                                        w13_sfb_rp.iterator,
+-                                        up_sfb_base,
+-                                        up_bounds_cur,
+-                                        k128_iter,
+-                                        csf_up_bases,
+-                                        r0_cur,
+-                                        up_scale_words,
+-                                        row_stride=8,
+-                                        n_fragments=4,
+-                                        nr=csf_nr
+-                                        if cutlass.const_expr(self.n64_tail)
+-                                        else None,
+-                                        aligned_v4_codes=True,
+-                                        hoist_bounds=True,
+-                                        branchless=self.csf_inline_branchless,
+-                                        compact_patch=self.icache_v2,
+-                                        warp_row_lo=warp_n << Int32(5),
+-                                        warp_rows=32,
+-                                    )
 +                                    else:
 +                                        half_off_cur = (
 +                                            output_tile & Int32(1)
@@ -542,69 +531,12 @@ index 7b5436b8a..1d5580334 100644
 +                                            warp_row_lo=half_off_cur
 +                                            + (warp_n << Int32(4)),
 +                                            warp_rows=16,
-                                         )
--                                        + (warp_n << Int32(4)),
--                                        warp_rows=16,
--                                    )
-                                 else:
--                                    up_bounds_cur = gate_bounds_smem + Int32(
--                                        self.csf_reader.compact_1bit_bounds_bytes
--                                    )
-                                     r0_cur = (warp_n << Int32(5)) + q
-                                     self.csf_reader.decode_compact_1bit_words(
-                                         w13_sfb_rp.iterator,
-@@ -2829,26 +2989,30 @@ class W4A8MaterializedPhase1Kernel:
-                                         warp_row_lo=warp_n << Int32(5),
-                                         warp_rows=32,
-                                     )
--                                    self.csf_reader.decode_compact_1bit_words(
--                                        w13_sfb_rp.iterator,
--                                        up_sfb_base,
--                                        up_bounds_cur,
--                                        k128_iter,
--                                        csf_up_bases,
--                                        r0_cur,
--                                        up_scale_words,
--                                        row_stride=8,
--                                        n_fragments=4,
--                                        nr=csf_nr
--                                        if cutlass.const_expr(self.n64_tail)
--                                        else None,
--                                        aligned_v4_codes=True,
--                                        hoist_bounds=True,
--                                        branchless=self.csf_inline_branchless,
--                                        compact_patch=self.icache_v2,
--                                        warp_row_lo=warp_n << Int32(5),
--                                        warp_rows=32,
--                                    )
-+                                    if cutlass.const_expr(self.is_gated):
-+                                        up_bounds_cur = gate_bounds_smem + Int32(
-+                                            self.csf_reader.compact_1bit_bounds_bytes
 +                                        )
-+                                        self.csf_reader.decode_compact_1bit_words(
-+                                            w13_sfb_rp.iterator,
-+                                            up_sfb_base,
-+                                            up_bounds_cur,
-+                                            k128_iter,
-+                                            csf_up_bases,
-+                                            r0_cur,
-+                                            up_scale_words,
-+                                            row_stride=8,
-+                                            n_fragments=4,
-+                                            nr=csf_nr
-+                                            if cutlass.const_expr(self.n64_tail)
-+                                            else None,
-+                                            aligned_v4_codes=True,
-+                                            hoist_bounds=True,
-+                                            branchless=self.csf_inline_branchless,
-+                                            compact_patch=self.icache_v2,
-+                                            warp_row_lo=warp_n << Int32(5),
-+                                            warp_rows=32,
-+                                        )
++
                              else:
                                  for nt in cutlass.range_constexpr(n_fragments):
                                      n8 = warp_n * Int32(n_fragments) + Int32(nt)
-@@ -3964,26 +4128,53 @@ class W4A8MaterializedPhase1Kernel:
+@@ -3964,26 +4033,53 @@ class W4A8MaterializedPhase1Kernel:
                              if cutlass.const_expr(self.csf_inline):
                                  k128_slice_cur = k64_slice >> Int32(1)
                                  if cutlass.const_expr(self.tile_n == 64):
@@ -677,7 +609,7 @@ index 7b5436b8a..1d5580334 100644
                                      up_bounds_cur = gate_bounds_smem + Int32(
                                          self.csf_reader.compact_1bit_bounds_bytes
                                      )
-@@ -4027,9 +4218,6 @@ class W4A8MaterializedPhase1Kernel:
+@@ -4027,9 +4123,6 @@ class W4A8MaterializedPhase1Kernel:
                                          warp_rows=32,
                                      )
                                  else:
@@ -687,7 +619,7 @@ index 7b5436b8a..1d5580334 100644
                                      r0_cur = (warp_n << Int32(5)) + q
                                      self.csf_reader.decode_compact_1bit_words(
                                          w13_sfb_rp.iterator,
-@@ -4050,25 +4238,29 @@ class W4A8MaterializedPhase1Kernel:
+@@ -4050,25 +4143,29 @@ class W4A8MaterializedPhase1Kernel:
                                          warp_row_lo=warp_n << Int32(5),
                                          warp_rows=32,
                                      )
@@ -736,8 +668,84 @@ index 7b5436b8a..1d5580334 100644
                              else:
                                  # One native K128 word serves both K64 pipeline epochs.
                                  for nt in cutlass.range_constexpr(n_fragments):
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/README.md b/flashinfer/experimental/b12x/moe/fused_moe/README.md
+index 0d668d24..46ed7469 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/README.md
++++ b/flashinfer/experimental/b12x/moe/fused_moe/README.md
+@@ -143,11 +143,11 @@ through `32 * num_experts` routed rows from `num_tokens >= 33` (NVFP4) or
+ `hidden_size >= 6144` (`num_tokens >= 8`); `dynamic` NVFP4 and non-compact
+ BF16 `w4a8_mx` for `num_tokens >= 8`, `dynamic_tile_m in {16, 32}`, and
+ `routed_rows <= dynamic_tile_m * num_experts`; and `dynamic` `w4a8_mx` M128
+-(`silu`/`situ`, BF16 and prequantized MXFP8) for `num_tokens >= 8` and
+-`routed_rows <= 128 * num_experts`. When `w4a8_mx` routing density exceeds one
+-expert tile (`routed_rows > dynamic_tile_m * num_experts`) at
+-`num_tokens >= 3072`, eligible SM121 plans enable `csf_inline_phase2=True`
+-instead of full inline scales. On SM121 `dynamic` NVFP4 grouped
++(`silu`/`situ`/`clamped_relu2`, BF16 and prequantized MXFP8) for
++`num_tokens >= 8` and `routed_rows <= 128 * num_experts`. When `w4a8_mx` full
++inline CSF is declined on SM121, `csf_inline_phase2=True` engages at
++`num_tokens >= 24` for `clamped_relu2` and `num_tokens >= 3072` (when
++`routed_rows > dynamic_tile_m * num_experts`) for gated activations. On SM121 `dynamic` NVFP4 grouped
+ token-layout non-deterministic queries without an explicit `dynamic_tile_mn`
+ control, `dynamic_tile_m=16` is promoted to `32` (`route_planner="internal"`)
+ for `8 * num_experts <= routed_rows <= 32 * num_experts` when the promoted
+@@ -164,9 +164,9 @@ when the active expanded scale output footprint (`min(routes, num_experts)`
+ experts) is at most 24 MiB.
+ For eligible `w4a8_mx` (`fp4_e8m0_k32`) plans on SM121 (see
+ `_sm121_w4a8_mx_default_config` in `_tuning.py` for the full guard predicate;
+-CSF-weighted `silu`/`situ` plans join the M128 prefill promotion at
+-`num_tokens >= 1024`, while `< 1024` tokens and `clamped_relu2` CSF plans
+-retain their prior defaults), untuned defaults select grouped `dynamic`
++CSF-weighted `silu`/`situ` and 128-aligned `clamped_relu2` plans join the M128
++prefill promotion at `num_tokens >= 1024`, while `< 1024` tokens retain their
++prior defaults), untuned defaults select grouped `dynamic`
+ `dynamic_tile_m=128` for gated (`silu`, `situ`) non-compact BF16 decode
+ (`1 <= num_tokens <= 4`, `intermediate_size >= 256`, `hidden_size >= 1024`),
+ gated non-compact prefill (`num_tokens >= 128`, `routed_rows >= 12 * num_experts`,
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
+index 14c1137b..022ffcbf 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
++++ b/flashinfer/experimental/b12x/moe/fused_moe/_csf_preparation.py
+@@ -18,6 +18,7 @@ from b12x.moe._shared.kernels.activations import (
+     normalize_w13_layout_for_activation,
+ )
+ from b12x.moe._shared.kernels.w4a8.weights import W4A8_DEFAULT_WEIGHT_PACK
++from .planning import _ungated_mxfp4_a8_csf_eligible
+ from .weights import CsfBlockPlanes, Mxfp4CsfWeights, Nvfp4CsfWeights, PackedWeights
+ 
+ 
+@@ -289,10 +290,13 @@ def prepare_csf_block_weights(
+         or mode is ActivationMode.A16
+         or is_gated_moe_activation(plan.activation.nonlinearity)
+         or (
+-            not nvfp4
+-            and mode is ActivationMode.A8
+-            and plan.activation.nonlinearity == "clamped_relu2"
+-            and n % 128 == 0
++            _ungated_mxfp4_a8_csf_eligible(
++                nonlinearity=plan.activation.nonlinearity,
++                source_format="modelopt_nvfp4" if nvfp4 else "fp4_e8m0_k32",
++                mode=mode,
++                intermediate_size=n,
++                allowed_nonlinearities=("clamped_relu2",),
++            )
+             and outputs[0].is_cuda
+             and torch.cuda.get_device_capability(outputs[0].device) == (12, 1)
+         )
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_impl.py b/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
+index 8c84c317..10dd8b70 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
++++ b/flashinfer/experimental/b12x/moe/fused_moe/_impl.py
+@@ -3782,6 +3782,7 @@ def _w4a8_dynamic_materialized_enabled(
+ 
+ 
+ _MOE_W4A8_PREFILL_CSF_INLINE_MIN_TOKENS = 3072
++_MOE_W4A8_SM121_CLAMPED_RELU2_CSF_P2_MIN_TOKENS = 24
+ _W4A8_PACKED_M32_MIN_TOKENS = 256
+ _W4A8_PACKED_M32_MAX_TOKENS = 2048
+ 
 diff --git a/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py b/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
-index 4fccd7e3a..d11ff266e 100644
+index 4fccd7e3..e0775f2f 100644
 --- a/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
 +++ b/flashinfer/experimental/b12x/moe/fused_moe/_tuning.py
 @@ -1106,6 +1106,9 @@ def _csf_inline_eligible(query, config):
@@ -750,7 +758,28 @@ index 4fccd7e3a..d11ff266e 100644
          )
          return (
              (config.backend != "micro" or _compact_w4a8_query(query))
-@@ -2299,6 +2302,7 @@ def _csf_default_config(query, config, device):
+@@ -2166,7 +2169,10 @@ def _csf_default_config(query, config, device):
+         or device.compute_capability not in {(12, 0), (12, 1)}
+     ):
+         return config
+-    from ._impl import _MOE_W4A8_PREFILL_CSF_INLINE_MIN_TOKENS
++    from ._impl import (
++        _MOE_W4A8_PREFILL_CSF_INLINE_MIN_TOKENS,
++        _MOE_W4A8_SM121_CLAMPED_RELU2_CSF_P2_MIN_TOKENS,
++    )
+ 
+     prefill_full_inline_suppressed = (
+         device.compute_capability == (12, 0)
+@@ -2218,7 +2224,7 @@ def _csf_default_config(query, config, device):
+     if device.compute_capability == (12, 1):
+         result = _sm121_csf_default_config(query, config)
+         p2_min_tokens = (
+-            24
++            _MOE_W4A8_SM121_CLAMPED_RELU2_CSF_P2_MIN_TOKENS
+             if query.activation == CLAMPED_RELU2
+             else _MOE_W4A8_PREFILL_CSF_INLINE_MIN_TOKENS
+         )
+@@ -2299,6 +2305,7 @@ def _csf_default_config(query, config, device):
          csf_inline_scales=bool(
              not prefill_full_inline_suppressed
              and not sm120_small_expert_expanded
@@ -758,11 +787,234 @@ index 4fccd7e3a..d11ff266e 100644
              and _csf_inline_eligible(query, config)
              and query.num_tokens >= min_tokens
              and query.routed_rows <= max_rows_per_expert * query.num_experts
+@@ -2385,9 +2392,9 @@ def _sm121_w4a8_mx_default_config(
+     On GB10 (SM121, 48 SMs, 24 MiB L2, 273 GB/s LPDDR5X), the three-stage
+     split-materialized W4A8-MX M128 kernels dynamically narrow active-row
+     execution across 16..128 rows while streaming repacked weights once per
+-    expert tile. CSF-weighted gated (``silu``/``situ``) plans join the M128
+-    prefill promotion at ``num_tokens >= 1024`` while preserving prior CSF
+-    defaults below 1024 tokens and for ``clamped_relu2``:
++    expert tile. CSF-weighted eligible (``silu``/``situ``/``clamped_relu2``)
++    plans join the M128 prefill promotion at ``num_tokens >= 1024`` while
++    preserving prior CSF defaults below 1024 tokens:
+ 
+     - Non-compact gated W4A8-MX BF16 decode (``1 <= num_tokens <= 4``,
+       ``intermediate_size >= 256``, ``hidden_size >= 1024``,
+diff --git a/flashinfer/experimental/b12x/moe/fused_moe/planning.py b/flashinfer/experimental/b12x/moe/fused_moe/planning.py
+index ed3171da..da64b419 100644
+--- a/flashinfer/experimental/b12x/moe/fused_moe/planning.py
++++ b/flashinfer/experimental/b12x/moe/fused_moe/planning.py
+@@ -405,6 +405,24 @@ def _prepared_format(
+     )
+ 
+ 
++def _ungated_mxfp4_a8_csf_eligible(
++    *,
++    nonlinearity: str,
++    source_format: str,
++    mode: ActivationMode,
++    intermediate_size: int,
++    a16_max_tokens: int = 0,
++    allowed_nonlinearities: tuple[str, ...] = ("relu2", "clamped_relu2"),
++) -> bool:
++    return bool(
++        nonlinearity in allowed_nonlinearities
++        and source_format == "fp4_e8m0_k32"
++        and mode is ActivationMode.A8
++        and not a16_max_tokens
++        and intermediate_size % 128 == 0
++    )
++
++
+ def plan_weights(
+     *,
+     source: WeightSource,
+@@ -439,12 +457,12 @@ def plan_weights(
+                 and activation.mode is ActivationMode.A4
+                 and not activation.a16_max_tokens
+             )
+-            or (
+-                activation.nonlinearity in {"relu2", "clamped_relu2"}
+-                and source.format.value == "fp4_e8m0_k32"
+-                and activation.mode is ActivationMode.A8
+-                and not activation.a16_max_tokens
+-                and geometry.intermediate_size % 128 == 0
++            or _ungated_mxfp4_a8_csf_eligible(
++                nonlinearity=activation.nonlinearity,
++                source_format=source.format.value,
++                mode=activation.mode,
++                intermediate_size=geometry.intermediate_size,
++                a16_max_tokens=activation.a16_max_tokens,
+             )
+         )
+         and (
+diff --git a/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py b/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
+index b958294f..472ba628 100644
+--- a/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
++++ b/tests/experimental/b12x/moe/test_sm121_w4a8_mx_clamped_relu2_defaults.py
+@@ -301,7 +301,7 @@ def test_sm121_h768_gated_activations_remain_unchanged(activation: str) -> None:
+ @pytest.mark.parametrize(
+     ("kwargs", "want_tile_m"),
+     [
+-        # On SM121, 128-aligned clamped_relu2 with CSF scales promotes to M128 at num_tokens >= 1024 (Phase-2 inline CSF).
++        # On SM121, 128-aligned clamped_relu2 with CSF scales promotes to M128 at num_tokens >= 1024 (full inline CSF).
+         (dict(csf_inline_scales=True, num_tokens=1024), 128),
+         (dict(csf_inline_scales=True, num_tokens=2048), 128),
+         # Hidden size below 768 excluded on both paths.
+diff --git a/tests/experimental/b12x/moe/test_w4a8_prefill_wave323.py b/tests/experimental/b12x/moe/test_w4a8_prefill_wave323.py
+index 9c6df076..aa15bcc4 100644
+--- a/tests/experimental/b12x/moe/test_w4a8_prefill_wave323.py
++++ b/tests/experimental/b12x/moe/test_w4a8_prefill_wave323.py
+@@ -948,3 +948,135 @@ def test_w4a8_wave323_csf_compact_patch_and_tma_codes_parity() -> None:
+     assert torch.equal(out_tma, out_base), (
+         "TMA CSF codes + compact_patch diverged on P2"
+     )
++
++
++def test_w4a8_wave323_ungated_csf_tma_codes_parity() -> None:
++    """Verify ungated clamped_relu2 inline CSF with tma_csf_codes=True matches baseline."""
++    device = require_b12x()
++    expert_tiles = [(0, 128), (0, 105), (1, 80), (2, 48), (3, 12)]
++    E = 4
++    rows_capacity = len(expert_tiles) * 128
++    K, N = 512, 512
++    input_k128_tiles, inter_tiles = K // 128, N // 128
++    packed_w13_tiles, packed_out_tiles = N // 256, K // 256
++
++    gen = torch.Generator(device="cpu").manual_seed(32356)
++    packed_a = (
++        torch.randint(
++            0x30,
++            0x46,
++            (rows_capacity * input_k128_tiles * 32 * 4,),
++            generator=gen,
++            dtype=torch.uint8,
++        )
++        .view(torch.uint32)
++        .to(device)
++    )
++    scale_storage = torch.full(
++        (rows_capacity * input_k128_tiles * 4,), 0x7F, dtype=torch.uint8, device=device
++    )
++    w13_rp = torch.randint(
++        0,
++        1 << 30,
++        (E * packed_w13_tiles * input_k128_tiles * 4096,),
++        generator=gen,
++        dtype=torch.int32,
++    ).to(device=device, dtype=torch.uint32)
++    down_rp = torch.randint(
++        0,
++        1 << 30,
++        (E * packed_out_tiles * inter_tiles * 4096,),
++        generator=gen,
++        dtype=torch.int32,
++    ).to(device=device, dtype=torch.uint32)
++    w13_csf_storage, w13_reader = _make_inline_csf_tensor(
++        E, N, K // 32, group_rows=N, seed=821, device=device
++    )
++    down_csf_storage, down_reader = _make_inline_csf_tensor(
++        E, K, N // 32, group_rows=K, seed=822, device=device
++    )
++    assert w13_reader.can_tma_compact_1bit_codes is True
++    assert down_reader.can_tma_compact_1bit_codes is True
++
++    token_map = torch.arange(rows_capacity, dtype=torch.int32, device=device)
++    token_weights = torch.full(
++        (rows_capacity,), 0.25, dtype=torch.float32, device=device
++    )
++    task_expert = torch.repeat_interleave(
++        torch.tensor([e for e, _ in expert_tiles], dtype=torch.int32, device=device),
++        inter_tiles,
++    )
++    task_valid = torch.repeat_interleave(
++        torch.tensor([v for _, v in expert_tiles], dtype=torch.int32, device=device),
++        inter_tiles,
++    )
++    eb_list = [0]
++    for e in range(E):
++        eb_list.append(eb_list[-1] + sum(1 for ex, _ in expert_tiles if ex == e))
++    expert_base = torch.tensor(eb_list, dtype=torch.int32, device=device)
++    alpha = torch.full((E,), 0.5, dtype=torch.float32, device=device)
++    input_gs = torch.ones((E,), dtype=torch.float32, device=device)
++    down_alpha = torch.full((E,), 0.5, dtype=torch.float32, device=device)
++    global_scale = torch.ones((E,), dtype=torch.float32, device=device)
++
++    common = dict(
++        packed_a=packed_a,
++        scale_storage=scale_storage,
++        w13_rp=w13_rp,
++        w13_sfb=w13_csf_storage,
++        down_rp=down_rp,
++        down_sfb=down_csf_storage,
++        token_map=token_map,
++        token_weights=token_weights,
++        task_expert=task_expert,
++        task_valid=task_valid,
++        expert_base=expert_base,
++        alpha=alpha,
++        input_gs=input_gs,
++        down_alpha=down_alpha,
++        global_scale=global_scale,
++        num_tokens=rows_capacity,
++        K=K,
++        inter_tiles=inter_tiles,
++        input_k128_tiles=input_k128_tiles,
++        packed_w13_tiles=packed_w13_tiles,
++        packed_out_tiles=packed_out_tiles,
++        device=device,
++    )
++
++    p1_base = W4A8MaterializedPhase1Kernel(
++        source_tile_m=128, num_topk=1, activation="clamped_relu2"
++    )
++    p1_base.csf_inline = True
++    p1_base.csf_reader = w13_reader
++    p2_base = W4A8MaterializedPhase2Kernel(source_tile_m=128)
++    p2_base.csf_inline = True
++    p2_base.csf_reader = down_reader
++    inter_base, out_base = _run_standalone_p1_p2(p1_base, p2_base, **common)
++    assert out_base.ne(0).any()
++
++    p1_tma = W4A8MaterializedPhase1Kernel(
++        source_tile_m=128,
++        num_topk=1,
++        activation="clamped_relu2",
++        icache_v2=True,
++        tma_csf_codes=True,
++    )
++    p1_tma.csf_inline = True
++    p1_tma.csf_reader = w13_reader
++    assert p1_tma._use_tma_csf_codes is True
++
++    p2_tma = W4A8MaterializedPhase2Kernel(
++        source_tile_m=128, p2_compact_patch=True, tma_csf_codes=True
++    )
++    p2_tma.csf_inline = True
++    p2_tma.csf_reader = down_reader
++    assert p2_tma._use_tma_csf_codes is True
++
++    inter_tma, out_tma = _run_standalone_p1_p2(p1_tma, p2_tma, **common)
++    assert torch.equal(inter_tma, inter_base), (
++        "ungated clamped_relu2 TMA CSF codes diverged on P1"
++    )
++    assert torch.equal(out_tma, out_base), (
++        "ungated clamped_relu2 TMA CSF codes diverged on P2"
++    )
 diff --git a/tests/experimental/b12x/test_moe_clamped_relu2.py b/tests/experimental/b12x/test_moe_clamped_relu2.py
-index 519cd2d0f..e501796c7 100644
+index 519cd2d0..0965dda1 100644
 --- a/tests/experimental/b12x/test_moe_clamped_relu2.py
 +++ b/tests/experimental/b12x/test_moe_clamped_relu2.py
-@@ -2420,9 +2420,22 @@ def test_cpu_clamped_relu2_csf_inline_phase2_eligibility_and_sm121_threshold():
+@@ -2340,7 +2340,7 @@ def test_cpu_dynamic_packed_input_shapes_ungated_n64():
+ 
+ def test_cpu_clamped_relu2_csf_inline_phase2_eligibility_and_sm121_threshold():
+     """Verify clamped_relu2 Phase-2 inline CSF eligibility, SM121 M>=24 threshold, and ungated sections=1."""
+-    from pathlib import Path
++    from dataclasses import replace
+     from types import SimpleNamespace
+ 
+     from b12x.moe.fused_moe._impl import _w4a8_asym_csf_phase2_core_eligible
+@@ -2420,9 +2420,32 @@ def test_cpu_clamped_relu2_csf_inline_phase2_eligibility_and_sm121_threshold():
              csf_inline_scales=True,
          )
  
@@ -783,8 +1035,173 @@ index 519cd2d0f..e501796c7 100644
 +    assert cfg_sm121_24.csf_inline_scales
 +    assert not cfg_sm121_24.csf_inline_phase2
 +    cfg_sm121_1024 = _csf_default_config(_make_query(1024), base_cfg, sm121)
-+    assert cfg_sm121_1024.csf_inline_scales
-+    assert not cfg_sm121_1024.csf_inline_phase2
++    # base_cfg has dynamic_tile_m=16, so routed_rows=10240 > 16*512=8192 falls
++    # back to Phase-2-only inline CSF.
++    assert not cfg_sm121_1024.csf_inline_scales
++    assert cfg_sm121_1024.csf_inline_phase2
++
++    # dynamic_tile_m=128 satisfies routed_rows=10240 <= 128*512 and takes full
++    # Phase-1+Phase-2 inline CSF.
++    cfg_sm121_1024_m128 = _csf_default_config(
++        _make_query(1024), replace(base_cfg, dynamic_tile_m=128), sm121
++    )
++    assert cfg_sm121_1024_m128.csf_inline_scales
++    assert not cfg_sm121_1024_m128.csf_inline_phase2
  
      # SM120 non-compact clamped_relu2 defaults stay on csf_inline_phase2=False
      # so wide-prefill autotune pruning never locks out False.
+@@ -2431,40 +2454,57 @@ def test_cpu_clamped_relu2_csf_inline_phase2_eligibility_and_sm121_threshold():
+         assert not sm120_cfg.csf_inline_scales
+         assert not sm120_cfg.csf_inline_phase2
+ 
+-    # Confirm ungated MoEDynamicKernelBackend computes sections = 1 rather than hardcoded 2.
+-    kernel_src = (
+-        Path(__file__).resolve().parents[3]
+-        / "flashinfer/experimental/b12x/moe/_shared/kernels/dynamic/kernel.py"
+-    ).read_text(encoding="utf-8")
+-    assert "sections = 2 if self.is_gated else 1" in kernel_src
+-    assert "n = w1_rows // 2 if self.is_gated else w1_rows" in kernel_src
++
++@pytest.mark.parametrize("n", [384, 1024, 1408])
++def test_cpu_clamped_relu2_csf_inline_reader_geometry_256_padded(n: int) -> None:
++    """Verify destination==2 CsfInlineReader pads geometry[0] to 256 rows for odd 128 multiples."""
++    from b12x._lib.quant.csf_inline import CsfInlineReader
++
++    h, e, destination, sections = 1536, 32, 2, 1
++    w1_plane_rows = ((n + 255) // 256) * 256
++    reader = CsfInlineReader(
++        (w1_plane_rows, h // 32, 1, 9, n, h // 32, e, 8, 1, destination, sections)
++    )
++    assert reader.plane.sections == 1
++    assert reader.plane.storage.rows == n
++    assert reader.plane.rows == w1_plane_rows
++    assert reader.expert_bytes == w1_plane_rows * (h // 32)
+ 
+ 
+ @pytest.mark.parametrize(
+-    ("num_tokens", "tile_m"),
++    ("num_tokens", "tile_m", "n", "mode"),
+     [
+-        (24, 16),
+-        (1024, 128),
++        (24, 16, 1024, "p2"),
++        (24, 16, 1024, "full"),
++        (24, 16, 384, "full"),
++        (1024, 128, 1024, "p2"),
++        (1024, 128, 1024, "full"),
++        (1024, 128, 384, "full"),
+     ],
+ )
+ @pytest.mark.skipif(
+     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 1),
+-    reason="SM121-only clamped_relu2 Phase-2 inline CSF parity test",
++    reason="SM121-only clamped_relu2 inline CSF parity test",
+ )
+ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+     num_tokens: int,
+     tile_m: int,
++    n: int,
++    mode: str,
+ ):
+-    """Compare clamped_relu2 CSF csf_inline_phase2=True vs False + CUDA-graph replay on SM121."""
++    """Compare clamped_relu2 CSF inline modes (Phase-2-only & full Phase-1+2) + CUDA-graph replay on SM121."""
+     device = require_b12x()
+-    e, k, n, top_k = 32, 1536, 1024, 4
+-    torch.manual_seed(703 + num_tokens + tile_m)
++    e, k, top_k = 32, 1536, 4
++    torch.manual_seed(703 + num_tokens + tile_m + n)
+     w1_fp4 = torch.randint(0, 256, (e, n, k // 2), dtype=torch.uint8, device=device)
+     w1_sf = torch.randint(115, 123, (e, n, k // 32), dtype=torch.uint8, device=device)
+     w2_fp4 = torch.randint(0, 256, (e, k, n // 2), dtype=torch.uint8, device=device)
+     w2_sf = torch.randint(115, 123, (e, k, n // 32), dtype=torch.uint8, device=device)
+     ones = torch.ones(e, dtype=torch.float32, device=device)
+-    scale_scratch = (torch.empty_like(w1_sf), torch.empty_like(w2_sf))
++    scale_scratch = (
++        torch.empty((e, ((n + 255) // 256) * 256, ((k // 32) + 3) // 4 * 4), dtype=torch.uint8, device=device),
++        torch.empty((e, ((k + 255) // 256) * 256, ((n // 32) + 3) // 4 * 4), dtype=torch.uint8, device=device),
++    )
+ 
+     weight_plan = fm.plan_weights(
+         source=fm.PackedSource(format=fm.PackedSourceFormat.MXFP4_E8M0_K32),
+@@ -2495,8 +2535,11 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+     vals, topk_ids = torch.topk(logits, top_k, dim=-1)
+     topk_weights = torch.softmax(vals, dim=-1).float() * _NEMOCHONK_ROUTED_SCALE
+     topk_ids = topk_ids.to(torch.int32)
++    # Pin the last expert on every token to deterministically exercise the
++    # sections == 1 expert E-1 boundary.
++    topk_ids[:, 0] = e - 1
+ 
+-    def _run_mode(phase2: bool):
++    def _run_mode(*, inline_scales: bool, inline_phase2: bool):
+         out = torch.empty(num_tokens, k, dtype=torch.bfloat16, device=device)
+         cfg = fm.MoeDecodeConfig(
+             backend="dynamic",
+@@ -2504,8 +2547,8 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+             max_active_clusters=None,
+             dynamic_tile_m=tile_m,
+             dynamic_route_mode="grouped",
+-            csf_inline_scales=False,
+-            csf_inline_phase2=phase2,
++            csf_inline_scales=inline_scales,
++            csf_inline_phase2=inline_phase2,
+         )
+         plan = fm.plan_execution(
+             experts=experts,
+@@ -2536,7 +2579,7 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+             session.prepare(
+                 (
+                     plan.request(
+-                        name=f"csf-p2-m{num_tokens}-tm{tile_m}-p2{int(phase2)}",
++                        name=f"csf-m{num_tokens}-tm{tile_m}-n{n}-s{int(inline_scales)}-p2{int(inline_phase2)}",
+                         prepare_call=primer,
+                     ),
+                 )
+@@ -2556,11 +2599,12 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+                 input_scales_static=True,
+             )
+             assert binding.implementation == "dynamic"
+-            assert binding.execution_plan.decode_config.csf_inline_phase2 is phase2
++            assert binding.execution_plan.decode_config.csf_inline_scales is inline_scales
++            assert binding.execution_plan.decode_config.csf_inline_phase2 is inline_phase2
+             fm.run(binding=binding)
+             torch.cuda.synchronize()
+             eager = out.clone()
+-            if not phase2:
++            if not inline_scales and not inline_phase2:
+                 return eager
+ 
+             alloc_before = torch.cuda.memory_allocated(device)
+@@ -2582,7 +2626,9 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+             x.copy_(torch.randn_like(x))
+             new_logits = torch.randn(num_tokens, e, dtype=torch.float32, device=device)
+             new_vals, new_ids = torch.topk(new_logits, top_k, dim=-1)
+-            topk_ids.copy_(new_ids.to(torch.int32))
++            new_ids = new_ids.to(torch.int32)
++            new_ids[:, 0] = e - 1
++            topk_ids.copy_(new_ids)
+             topk_weights.copy_(
+                 torch.softmax(new_vals, dim=-1).float() * _NEMOCHONK_ROUTED_SCALE
+             )
+@@ -2598,8 +2644,11 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+             topk_weights.copy_(w_saved)
+             return eager, replayed_first, replayed_second, eager_second
+ 
+-    ref = _run_mode(False)
+-    cand, rep1, rep2, eager2 = _run_mode(True)
++    ref = _run_mode(inline_scales=False, inline_phase2=False)
++    cand, rep1, rep2, eager2 = _run_mode(
++        inline_scales=(mode == "full"),
++        inline_phase2=(mode == "p2"),
++    )
+ 
+     assert torch.isfinite(ref).all() and torch.isfinite(cand).all()
+     assert ref.abs().max().item() > 0
+@@ -2607,7 +2656,7 @@ def test_gpu_sm121_clamped_relu2_csf_inline_phase2_parity_and_cudagraph(
+     max_abs = diff.max().item()
+     rel_l2 = (diff.norm() / ref.float().norm().clamp_min(1e-12)).item()
+     cmp_ref = compare_to_reference(cand, ref)
+-    print(f"SM121 M={num_tokens} T={tile_m}: max_abs={max_abs:.6f} rel_l2={rel_l2:.6f} cos={cmp_ref.cos:.6f}")
++    print(f"SM121 M={num_tokens} T={tile_m} N={n} mode={mode}: max_abs={max_abs:.6f} rel_l2={rel_l2:.6f} cos={cmp_ref.cos:.6f}")
+     assert max_abs == 0.0 or (rel_l2 <= 1e-2 and cmp_ref.cos >= 0.9999)
+     assert compare_to_reference(rep1, cand).cos >= 0.9999
+     assert compare_to_reference(rep2, eager2).cos >= 0.9999

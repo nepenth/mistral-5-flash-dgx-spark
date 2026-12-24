@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/mistral5-flash-benchmark-card.svg" alt="Mistral 5 Flash Pruned MXFP4+MXFP8 + BF16 Pixtral Vision on 2x DGX Spark — Hyperflare V3.6 TP2 RoCE Benchmark Card" width="100%" />
+<img src="assets/mistral5-flash-benchmark-card.svg" alt="Mistral 5 Flash Pruned MXFP4+MXFP8 + BF16 Pixtral Vision on 2x DGX Spark — Hyperflare V3.7 TP2 RoCE Benchmark Card" width="100%" />
 
 <br />
 
@@ -11,8 +11,8 @@
 [![License](https://img.shields.io/badge/License-MIT-334155?style=for-the-badge)](LICENSE)
 
 <p align="center">
-  <strong>Hyperflare V3.6 TP2 RoCEv2 serving recipe for dead-neuron width-pruned <code>TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300</code> (full BF16 30-layer Pixtral Vision preserved) on dual NVIDIA DGX Spark / ASUS Ascent GX10 (GB10 SM121) clusters over dual-rail 200GbE ConnectX-7 RoCEv2.</strong><br />
-  <strong>−55.6%</strong> <code>speed_mixed_itl</code> max (<code>1,033.6 → 458.4 ms</code>, p95 <strong><code>300.7 ms</code></strong>) · <strong>−6.1%</strong> <code>lane6_contention</code> (<strong><code>134.2 s</code></strong>) · <strong>+23.3%</strong> <code>code 1k C=4</code> (<strong><code>68.5 tok/s</code></strong>) · <strong>1,910 tok/s</strong> <code>PREFIX 64k</code> cold prefill · <strong>95.0 / 94.3 s</strong> 75k cold prefills · <strong>24/24</strong> exact constrained JSON (<code>42.14 tok/s</code> T=0, 6/6 &gt; V3.5) · <strong>94/100</strong> <code>tool-eval-bench</code> Hard Mode (<code>★★★★★</code>) · <strong>3.0M</strong> hot KV @ <code>C=4</code>, <code>0 B</code> swap, <code>0</code> Xids.
+  <strong>Hyperflare V3.7 TP2 RoCEv2 serving recipe for dead-neuron width-pruned <code>TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300</code> (full BF16 30-layer Pixtral Vision preserved) on dual NVIDIA DGX Spark / ASUS Ascent GX10 (GB10 SM121) clusters over dual-rail 200GbE ConnectX-7 RoCEv2.</strong><br />
+  <strong>0.9463</strong> <code>composite_v2</code> (<strong>+0.0375</strong> vs V3.6, <code>lane1_longctx</code> <strong>0.9933</strong>) · <strong>+29.5%</strong> <code>code 1k C=1</code> (<strong><code>35.95 tok/s</code></strong>) · <strong>+18.3%</strong> <code>json C=1</code> (<strong><code>62.83 tok/s</code></strong>) · <strong>2,036.7 / 1,948 tok/s</strong> <code>32k / 64k</code> cold prefill · <strong>24/24</strong> exact constrained JSON (<strong><code>43.80 tok/s</code></strong> T=0) · <strong>94/100</strong> <code>tool-eval-bench</code> Hard Mode (dep <strong>77</strong>, <strong>−11.5%</strong> wall) · <strong>9/9</strong> <code>256×256</code> Vision (<code>#1407</code>) · <strong>−210.38 MiB/GPU</strong> (<code>#628</code>) · <strong>3.0M</strong> hot KV @ explicit <code>C=4</code>, <code>0 B</code> swap, <code>0</code> Xids.
 </p>
 
 [Highlights](#-highlights) ·
@@ -26,56 +26,62 @@
 
 > **Qualification Notice:** All 2× NVIDIA DGX Spark (`GB10 SM121`, dual-rail 200GbE ConnectX-7 RoCEv2) NemoChonk TP2 benchmarks, configs, and PR validation notes in this repository are **`SM121 / RoCE TP2 unqualified`**.
 >
-> **Production Winner:** Flash **V3.6 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`, full Phase-1+Phase-2 inline CSF + L2 streaming + `#1349`)** is promoted to production (`:8000`, `spark-llm`, `systemd`), superseding V3.3 (`balanced`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted) for full V3.5/V3.6 results and pairwise KL parity verification, and [Section 8](docs/BENCHMARKS.md#8-v34-ablation-rejected--v33-balanced-promoted) for the rejected V3.4 ablation.
+> **Production Winner:** Flash **V3.7 (`--scheduler-policy balanced`, explicit `--max-concurrency 4`, `3.0M` KV, `#628` + `#664` + `#679` + `#683` + full Phase-1+2 inline CSF + L2 streaming + `#1349` + `#1364` + helios `#1407`)** is promoted to production (`:8000`, `spark-llm`, `systemd`), superseding V3.6. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md#10-flash-v37-628--664--679--683--helios-1407-mixedvision-fix--promoted) for full V3.7 results, [Section 9](docs/BENCHMARKS.md#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted) for V3.5/V3.6 + KL parity, and [Section 8](docs/BENCHMARKS.md#8-v34-ablation-rejected--v33-balanced-promoted) for the rejected V3.4 ablation.
 
 ---
 
 ## Highlights
 
-- **Full Phase-1 + Phase-2 inline CSF ([`flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736)):** Fixed 8 section-1 assumptions in `W4A8MaterializedPhase1Kernel` for ungated `clamped_relu2` (`sections == 1`, avoiding expert `E+1` OOB reads on expert `511`), keeping SM120 defaults strictly untouched. Verified **bitwise exact (`max_abs = 0.00000`, `5/5` CUDA-graph replay `PASS`)** across 15 shapes (`M=1..1024`, incl. `packed_m32`), **`−4.6%` to `−18.2%`** faster on real `moe-L09.safetensors` weights (`w1=0.166x / w2=0.153x`), and **`−98` kernels / `−4.76 MiB` cubin**.
-- **2× smoother mixed prefill + decode:** Combining **9 Dec 23 GB10 L2 streaming PRs**, **`#1349`** (RoCE inline small payloads), **`#736`**, and **`--scheduler-policy balanced`** cuts `spark-eval-v2` `speed_mixed_itl` **`p95` by `−49.0%`** (`589.3 → 300.7 ms`), **`max` by `−55.6%`** (`1,033.6 → 458.4 ms`), `lane6_contention` wall by **`−6.1%`** (`142.97 → 134.20 s`), and `10×` cold RoCE stress by **`−60%`** (`0.90–1.09 → 0.28–0.45 s`).
-- **Full BF16 Pixtral Vision preserved:** `tier1_vision = 1.0`, **`3/3`** `256×256` RGB smoke checks in `0.39–0.40 s` on live `:8000`. We deliberately keep the 30-layer ViT in BF16 rather than quantizing it (`~0.8 GiB/rank` max savings is not worth vision precision loss).
-- **Verified lossless parity:** Pairwise 25-prompt `logprobs_canary.json` KL matches baseline run-to-run variance identically (`V3.2 vs V3.6`: `20/25` top-1, mean KL **`0.2636`** vs `V3.2 vs V3.3`: `20/25` top-1, mean KL **`0.2623`**). Every non-timeout `spark-eval-v2` lane (`tier1`, `lane2`–`lane5`) matches V3.3 at `0.0%` delta.
-- **Lossless memory engineering:** `csf_32x2_v1` MXFP4 block-scale compression (`-4.61 GiB/rank`), BF12 + CSR `lm_head`, NVFP4 `draft_head`, FP8 MTP KV cache, and TP2 column-sharded embeddings (`hyperflare-recipes#619`) fit **`422B-A24B` pruned** + **`3.0M` hot KV tokens** at full **`max_concurrency: 4`** with **`3.2 / 3.6 GiB`** `MemAvailable`, `Swap: 0B`, and `0` Xids.
+- **V3.7 throughput & quality jump (`#628` + `#664` + `#679` + `#683` + `#1364`):** Combining `hyperflare-recipes#628` (`retain_scale_rows=False`, **`−210.38 MiB/GPU`** weights), `#664` (GB10 `GlobalKVTap` Split-K), `#679` (`head_exchange` `evict_first`), `#683` (`vocabulary_sampling` `B*W>=4` widening + fused `raw_lse`), and upstream merged `#1364` (multi-rank `grammar_delivery`) lifts `spark-eval-v2` `composite_v2` to **`0.9463`** (`+0.0375` vs V3.6), `speed_json_c1_tps` **`+18.3%`**, `speed_code_1k_c1_tps` **`+29.5%`**, `speed_code_8k_c4_tps` **`+15.4%`**, `speed_prefill_32k_tps` **`2,036.7 tok/s`** (`+3.5%`), and cuts `tool-eval-bench` Hard Mode wall time by **`−11.5%`** (`2,509.5 → 2,220.2 s`, dep **`77/100`**).
+- **Helios `Mixed`+Vision bug fix ([`hyperflare-inference#1407`](https://github.com/NVIDIA/hyperflare-inference/pull/1407)):** Discovered and fixed a missing `Self::is_text_only_prefill_request` guard in `helios` `policy.rs` and `service.rs` where `PreparedMixedW1Core` silently dropped image features whenever `GraphKind::Mixed` beat `Prefill` (small images or concurrent decode). Restores `256×256` Pixtral Vision from `0/3` to **`9/9`** (`text_first 3/3`, `image_first 3/3`, concurrent 256-tok text decode + Vision `3/3`).
+- **Full Phase-1 + Phase-2 inline CSF ([`flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736)):** Fixed 8 section-1 assumptions in `W4A8MaterializedPhase1Kernel` for ungated `clamped_relu2` plus ungated TMA CSF byte accounting at both `stage_compact_1bit_codes_tma` call sites, keeping SM120 defaults strictly untouched. Verified **bitwise exact (`max_abs = 0.00000`, `5/5` CUDA-graph replay `PASS`)** across 15 shapes (`M=1..1024`, incl. `packed_m32`), **`−4.6%` to `−18.2%`** faster on real `moe-L09.safetensors` weights (`w1=0.166x / w2=0.153x`), and **`125 passed, 51 skipped`** on CPU pytest.
+- **Full BF16 Pixtral Vision preserved:** `tier1_vision = 1.0`, **`3/3`** `256×256` RGB smoke checks live on `:8000` (`9/9` on `:8011` including concurrent decode). We deliberately keep the 30-layer ViT in BF16 rather than quantizing it (`~0.8 GiB/rank` max savings is not worth vision precision loss).
+- **Lossless memory engineering & deterministic `C=4`:** `csf_32x2_v1` MXFP4 block-scale compression (`-4.61 GiB/rank`), `#628` (`-210.38 MiB/GPU`), BF12 + CSR `lm_head`, NVFP4 `draft_head`, FP8 MTP KV cache, and TP2 column-sharded embeddings (`hyperflare-recipes#619`) fit **`422B-A24B` pruned** + **`3.0M` hot KV tokens** at explicit **`--max-concurrency 4`** with **`2.9 / 3.5 GiB`** `MemAvailable`, `Swap: 0B`, `0` Xids, and **`263.4 s`** startup (`−51.3 s` vs V3.6).
 
 ---
 
 ## Benchmarks
 
 <p align="center">
-  <img src="assets/throughput-sweep.svg" alt="Flash V3.3 vs V3.5 vs V3.6 prefill, throughput, and mixed ITL tail latency on 2x GB10 SM121" width="100%" />
+  <img src="assets/throughput-sweep.svg" alt="Flash V3.3 vs V3.6 vs V3.7 prefill, throughput, and eval comparison on 2x GB10 SM121" width="100%" />
 </p>
 
-| Metric (`SM121 / RoCE TP2 unqualified`) | Flash V3.3 (`thr` / `bal`) | Flash V3.5 (`balanced`) | **Flash V3.6 (`balanced`, Prod)** |
+| Metric (`SM121 / RoCE TP2 unqualified`) | Flash V3.3 (`thr` / `bal`) | Flash V3.6 (`balanced`) | **Flash V3.7 (`balanced`, Prod)** |
 | :--- | :---: | :---: | :---: |
-| **KV Cache @ `C=4`** | `3.0M` (`12.7 GiB`) | `3.0M` (`12.7 GiB`) | **`3.0M` (`12.7 GiB`)** |
-| **Kernels / Cubin** | `1,142` / `55.90 MiB` | `1,150` / `59.77 MiB` | **`1,052` / `55.01 MiB`** (`−98` kernels) |
-| **`10×` Cold RoCE Stress** | `0.90–1.09 s` | `0.34–0.39 s` | **`0.28–0.45 s`** (`10/10`) |
-| **`spark-eval-v2` `speed_mixed_itl` p95 / max** | `589.3 / 1,033.6 ms` | — | **`300.7 / 458.4 ms`** (`−49.0% / −55.6%`) |
-| **`spark-eval-v2` `lane6_contention` wall** | `142.97 s` | — | **`134.20 s`** (`−6.1%`, `0` err/to) |
-| **`spark-eval-v2` `speed_code_1k_c4_tps`** | `55.56 tok/s` | — | **`68.51 tok/s`** (`+23.3%`) |
-| **`spark-eval-v2` `composite_v2`** | **`0.9453`** (`thr`) | — | `0.9088` *(120s timeout on `l1-compaction-64k`)* |
-| **`tool-eval-bench` Hard Mode (`T=0.0`)** | **`97/100`** (dep `79`) | — | `94/100` (dep `76`, `★★★★★`, `100/6/3`) |
-| **`bench_constrained_json` (`24/24` exact)** | **`43.81 tok/s`** (`T=0`) | `41.10 tok/s` (`T=0`) | `42.14 tok/s` (**`6/6`** > V3.5) |
-| **`b=1, w=4` / `b=1, w=6` Round (`ms/rd`)** | — | `77.00 / 91.31` | **`75.19 / 89.00`** (`−2.4% / −2.5%`) |
-| **`PREFIX 32k` / `64k` Cold (`tok/s`)** | `1,756 / 1,816` | `1,861 / 1,887` | `1,836` / **`1,910`** (`+5.2%` 64k) |
-| **`mixed_itl` `75k` Cold p1 / p2** | `105.4 / 103.9 s` | `98.6 / 97.0 s` | **`95.0 / 94.3 s`** (`−9.9% / −9.2%`) |
-| **Live `MemAvailable` / `Swap` / `Xids`** | `3.0–3.9 GiB` / `0B` / `0` | `3.0–3.4 GiB` / `0B` / `0` | **`3.2 / 3.6 GiB` / `0B` / `0`** |
+| **KV Cache @ Explicit `C=4`** | `3.0M` (`12.7 GiB`) | `3.0M` (`12.7 GiB`) | **`3.0M` (`12.7 GiB`)** |
+| **Retained Storage (r0 / r1)** | — | `99,110 / 99,314 MiB` | **`98,882 / 99,104 MiB`** (`−210.38 MiB/GPU` wt) |
+| **Kernels / Modules / Boot** | `1,142` / — / — | `1,052` / `863` / `314.7 s` | **`1,072` / `864` / `263.4 s`** |
+| **`spark-eval-v2` `composite_v2`** | `0.9453` (`thr`) | `0.9088` *(120s timeout)* | **`0.9463`** (`+0.0375` vs V3.6) |
+| **`spark-eval-v2` `empirical` / `judge`** | — | `0.9065 / 0.9143` | **`0.9417 / 0.9571`** |
+| **`spark-eval-v2` `lane1_longctx_score`** | — | `0.8333` | **`0.9933`** (`+0.1600`) |
+| **`spark-eval-v2` `degeneration_clean_rate`** | — | `0.9565` | **`0.9783`** |
+| **`spark-eval-v2` `speed_json_c1_tps`** | — | `53.1 tok/s` | **`62.83 tok/s`** (`+18.3%`) |
+| **`spark-eval-v2` `speed_code_1k_c1_tps`** | — | `27.75 tok/s` | **`35.95 tok/s`** (`+29.5%`) |
+| **`spark-eval-v2` `speed_prose_8k_c4_tps`** | — | `47.65 tok/s` | **`52.91 tok/s`** (`+11.0%`) |
+| **`spark-eval-v2` `speed_code_8k_c4_tps`** | — | `47.58 tok/s` | **`54.91 tok/s`** (`+15.4%`) |
+| **`spark-eval-v2` `speed_prefill_32k_tps`** | — | `1,968.1 tok/s` | **`2,036.7 tok/s`** (`+3.5%`) |
+| **`tool-eval-bench` Hard Mode (`T=0.0`)** | **`97/100`** (dep `79`) | `94/100` (dep `76`, `100/6/3`) | **`94/100`** (dep **`77`**, `98/9/2`, **`2,220.2 s`**, `−11.5%`) |
+| **`bench_constrained_json` (`24/24` exact)** | `43.81 tok/s` (`T=0`) | `42.14 tok/s` (`T=0`) | **`43.80 tok/s`** (`T=0`, `T=0.6`: `42.24`, Think: `40.78`) |
+| **`PREFIX 32k` / `64k` Cold (`tok/s`)** | `1,756 / 1,816` | `1,836 / 1,910` | **`1,891 / 1,948`** *(fast-gate `3.125M`)* |
+| **`PREFIX 32k` / `64k` Warm TTFT** | — | `256 / 218 ms` | **`156 / 159 ms`** (`−39.1% / −27.1%`) |
+| **`mixed_itl` `75k` Cold mean / max** | — | `174.2 / 824.4 ms` | **`160.4 / 757.5 ms`** (`p50 77.2` / `p99 696.1`) |
+| **`256×256` RGB Vision (`#1407`)** | — | `3/3` (solo) | **`9/9`** (solo + concurrent decode) |
+| **Live `MemAvailable` / `Swap` / `Xids`** | `3.0–3.9 GiB` / `0B` / `0` | `3.2 / 3.6 GiB` / `0B` / `0` | **`2.9 / 3.5 GiB` / `0B` / `0`** |
 
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the complete V3.1–V3.6 progression, real `moe-L09.safetensors` microbenchmark, pairwise `logprobs_canary.json` KL verification, `spark-eval-v2` lanes, and 16-category `tool-eval-bench` Hard Mode tables.
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the complete V3.1–V3.7 progression, real `moe-L09.safetensors` microbenchmark, pairwise `logprobs_canary.json` KL verification, `spark-eval-v2` lanes, and 16-category `tool-eval-bench` Hard Mode tables.
 
 ---
 
 ## Architecture & 123 GiB Memory Budget
 
 <p align="center">
-  <img src="assets/sm121-memory-architecture.svg" alt="2x GB10 SM121 unified memory architecture for Mistral 5 Flash V3.6" width="100%" />
+  <img src="assets/sm121-memory-architecture.svg" alt="2x GB10 SM121 unified memory architecture for Mistral 5 Flash V3.7" width="100%" />
 </p>
 
-- **Loaded footprint:** **`98.60 GiB` (rank 0) / `97.70 GiB` (rank 1)** (`46` CUDA graphs, **`1,052` kernels in `863` modules**, `55.01 MiB` cubin).
-- **KV cache:** `12.7 GiB/GPU` (`3,145,728` tokens, `24,576` pages, `292` shared snapshot slots) under `--memory-limit -3G` retains full **`max_concurrency: 4`**.
-  - *Why not `3.25M`?* At `3,407,872` tokens (`13.7 GiB`), rank 1's `13.84 GiB` cache budget fails the `slots=4` metadata probe in `model.rs:2565` and auto-throttles `max_concurrency` `4 → 2`.
-- **Headroom:** **`3.2 GiB` (rank 0) / `3.6 GiB` (rank 1)** `MemAvailable`, **`Swap: 0B`**, **`0` Xids** on live production `:8000` (`Startup complete. 284.6s`).
+- **Retained storage:** **`98,882.49 MiB` (rank 0) / `99,104.49 MiB` (rank 1)** (`−228 / −210 MiB` vs V3.6; weights **`−210.38 MiB/GPU`** from `#628` `retain_scale_rows=False`), `46` CUDA graphs, **`1,072` kernels in `864` modules** (`288.09 MiB` cubin data, not resident VRAM).
+- **KV cache & deterministic `C=4`:** `12.7 GiB/GPU` (`3,145,728` tokens, `24,576` pages, `292` shared snapshot slots) under `--memory-limit -3G` with explicit **`--max-concurrency 4`** leaves `1.09–1.22 GiB` spare cache budget margin.
+  - *Why not `3.125M` or `3.25M`?* At `3.25M` (`3,407,872` tokens), rank 1 auto-throttles `C=4 → C=2`. Even at `3.125M` (`3,276,800` tokens), `6.61 GiB` of host build page cache triggers an auto-clamp to `C=3`. Pinning `--max-concurrency 4 --kv-cache-limit 3145728` guarantees `C=4` unconditionally.
+- **Headroom:** **`2.9 GiB` (rank 0) / `3.5 GiB` (rank 1)** `MemAvailable`, **`Swap: 0B`**, **`0` Xids** on live production `:8000` (`Startup complete. 263.4s`).
 - **Prefix cache safety:** In-RAM prefix cache only — keep `--prefix-cache-disk` disabled on GB10 (`NVIDIA/hyperflare-inference#740`).
 
 ---
@@ -85,11 +91,11 @@ See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the complete V3.1–V3.6 progre
 Full reproducible build and patching steps live in [docs/BUILD.md](docs/BUILD.md).
 
 1. **Apply patches** from [`patches/`](patches/README.md) onto your `flashinfer`, `hyperflare-recipes`, and `hyperflare-inference` checkouts (keeping `local-*.patch` strictly local).
-2. **Build & install** the Hyperflare binary into `/opt/flare/bin/flare-flash-v36`:
+2. **Build & install** the Hyperflare binary into `/opt/flare/bin/flare-flash-v37`:
    ```bash
    ./scripts/build-stack.sh
    ```
-3. **Export the TP2 core** (rank 1 first, then rank 0; fresh export without `--reuse-weights`):
+3. **Export the TP2 core** (rank 1 first, then rank 0; fresh export without `--reuse-weights`; upstream `#1324` supports `--checkpoint-token-file` for multi-host gated downloads without exposing tokens in argv):
    ```bash
    # On rank 1 (<WORKER_HOST>):
    ROLE=rank1 ./scripts/export-core.sh
@@ -129,8 +135,9 @@ Full reproducible build and patching steps live in [docs/BUILD.md](docs/BUILD.md
 | :--- | :---: | :--- |
 | [`local-inference-lab/flashinfer#699`](https://github.com/local-inference-lab/flashinfer/pull/699) | **`Ready To Merge`** (`4a35c127`) | 128-aligned ungated `clamped_relu2` MXFP4 W4A8 CSF scale compression |
 | [`local-inference-lab/flashinfer#703`](https://github.com/local-inference-lab/flashinfer/pull/703) | **`Ready To Merge`** (`65921d44`, stacked on `#699`) | `csf_inline_phase2=True` for ungated `clamped_relu2` (SM121-only, GPU+CUDA-graph parity verified) |
-| [`local-inference-lab/flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736) | Open (`abf2cef3`, stacked on `#703`) | Full Phase-1+Phase-2 inline CSF for ungated `clamped_relu2` (SM120 defaults preserved, bitwise `0.00000` SM121 parity) |
+| [`local-inference-lab/flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736) | Open (`6e798925`, stacked on `#703`, re-review requested) | Full Phase-1+Phase-2 inline CSF + ungated TMA CSF byte fix + parity test (SM120 defaults preserved, bitwise `0.00000` SM121) |
 | [`local-inference-lab/hyperflare-recipes#620`](https://github.com/local-inference-lab/hyperflare-recipes/pull/620) | **`Ready To Merge`** (`bdba0639`) | Dead-neuron width-pruned MXFP4 and pre-quantized MXFP8 checkpoint support |
-| [`local-inference-lab/hyperflare-recipes#638`](https://github.com/local-inference-lab/hyperflare-recipes/pull/638) | Open (`26147c4e`, re-review requested) | Wire `--expert-scale-compression csf` (`-4.61 GiB/rank`), non-arena `torch.empty` expansion scratch |
+| [`local-inference-lab/hyperflare-recipes#638`](https://github.com/local-inference-lab/hyperflare-recipes/pull/638) | Open (`43e95d2`, re-review requested, `Depends-On: #736`) | Wire `--expert-scale-compression csf` (`-4.61 GiB/rank`), retained-storage scratch + `tiered_packer` guard |
 | [`local-inference-lab/hyperflare-recipes#619`](https://github.com/local-inference-lab/hyperflare-recipes/pull/619) | Open (`2af46eec`, Changes Requested) | TP>1 column-sharded `tok_embeddings.weight` via `PreparedShardedEmbedding` |
 | [`NVIDIA/hyperflare-inference#880`](https://github.com/NVIDIA/hyperflare-inference/pull/880) | **`Ready To Merge`** (`8e5adacf`) | Symmetric Chat thinking shorthand normalization & `default_value="none"` preservation |
+| [`NVIDIA/hyperflare-inference#1407`](https://github.com/NVIDIA/hyperflare-inference/pull/1407) | Open (`4eca7de`) | Exclude multimodal prefills (`image_slot`/`vision_patches`/`audio_slot`) from `GraphKind::Mixed` (`256×256` Vision `0/3 → 9/9`) |

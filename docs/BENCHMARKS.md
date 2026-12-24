@@ -2,7 +2,7 @@
 
 All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`GB10 SM121`, `123 GiB` unified LPDDR5X/node, dual-rail 200GbE ConnectX-7 RoCEv2) cluster running `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300` (rev `ad015955e04c32b54ed38f74f515667fb73bdd0e`) with full BF16 Pixtral Vision.
 
-> **Production Winner:** Flash **V3.6 (`--scheduler-policy balanced`, `3.0M` KV @ `C=4`, full Phase-1+Phase-2 inline CSF + L2 streaming + `#1349`)** is promoted to production (`:8000`, `spark-llm`). See [Section 9](#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted) for V3.5/V3.6 results and pairwise KL parity; Sections 1–8 preserve the historical V3.1–V3.4 progression.
+> **Production Winner:** Flash **V3.7 (`--scheduler-policy balanced`, explicit `--max-concurrency 4`, `3.0M` KV, `#736` + `#638` + `#628` + `#664` + `#679` + `#683` + `#1364`/`#1359`/`#1349` + `#1407` Mixed+Vision fix)** is promoted to production (`:8000`, `spark-llm`). See [Section 10](#10-flash-v37-628--664--679--683--helios-1407-mixedvision-fix--promoted) for V3.7 results; Sections 1–9 preserve the historical V3.1–V3.6 progression.
 
 ## 1. Engineering Evolution (V3.1 → V3.2 → V3.3)
 
@@ -177,3 +177,42 @@ KL divergence between V3.6 and V3.2/V3.3 matches baseline run-to-run variance id
 ### Upstream PR Updates
 - [`local-inference-lab/hyperflare-blackwell-recipes#638`](https://github.com/local-inference-lab/hyperflare-blackwell-recipes/pull/638) (`26147c4`): fixed `export_zero_ranges` slab aliasing by allocating `expert_scale_scratch` via `torch.empty` outside `PersistentTensorArena` (`52 passed in 4.41s`).
 - [`local-inference-lab/flashinfer#736`](https://github.com/local-inference-lab/flashinfer/pull/736) (`abf2cef35`): full Phase-1 + Phase-2 inline CSF for ungated `clamped_relu2`, SM120 defaults preserved (`121 passed, 5 skipped in 7.54s`, bitwise `0.00000` SM121 GPU parity).
+
+## 10. Flash V3.7 (`#628` + `#664` + `#679` + `#683` + Helios `#1407` Mixed+Vision Fix — Promoted)
+
+Fresh export (`--no-reuse-weights`, full BF16 Pixtral Vision, `CUDA_DEVICE_MAX_CONNECTIONS=32`, no `--packed-prefill`, no `--prefix-cache-disk`) combining:
+- `hyperflare-recipes`: `#620` + `#619` + `#638` + **`#628`** (`retain_scale_rows=False` across BF16 and `#620` pre-quantized MXFP8, **`−210.38 MiB/GPU`** weights) + **`#664`** (GB10 `GlobalKVTap` Split-K) + **`#679`** (`head_exchange` `evict_first`) + **`#683`** (`vocabulary_sampling` `B*W>=4` widening + fused `raw_lse`) minus closed `#675`.
+- `flashinfer`: `#699` + `#703` + **`#736`** (`96aa9ed8` during export; updated upstream to `6e798925`) + 9 Dec 23 GB10 L2 streaming PRs.
+- `hyperflare-inference`: `origin/main` (incl. merged `#1364` multi-rank `grammar_delivery`, `#1359` unified-DRAM topology, `#1324` `--checkpoint-token-file`) + `#1349` + `#880` + **`#1407`** (`Self::is_text_only_prefill_request` guard in `policy.rs` and `service.rs`, fixing `256×256` Pixtral Vision `0/3 → 9/9` solo + concurrent).
+
+### Export & Runtime Footprint (`SM121 / RoCE TP2 unqualified`)
+- **Export:** `1h36m48s`, `46` CUDA graphs, `1,072` kernels in `864` modules (`288.09 MiB` cubin data, not resident VRAM).
+- **Retained storage:** **`98,882.49 MiB` (rank 0) / `99,104.49 MiB` (rank 1)** vs V3.6 `99,110.49 / 99,314.49 MiB` (**`−228 / −210 MiB`**, weights `97,202.06 / 97,424.93` vs `97,412.44 / 97,635.31 MiB` = **`−210.38 MiB/GPU`**).
+- **KV & Concurrency:** `3.125M` (`3,276,800` tokens, `13.3 GiB`) fit at `C=4` when page cache was low (`0.39 GiB`), but stepped down to `C=3` when `6.61 GiB` of build page cache was present; production profile pins **`--max-concurrency 4 --kv-cache-limit 3145728`** (`3.0M` = `12.7 GiB`, `292` snapshot slots, `1.09–1.22 GiB` spare cache budget margin) for deterministic `C=4`.
+- **Startup & Live Health:** **`263.4 s`** (vs V3.6 `314.7 s`), `MemAvailable` **`2.9 / 3.5 GiB`**, `Swap: 0B`, `0` Xids, `check_think_off` **`8/8`**, `256×256` Vision **`3/3`** live (`9/9` solo `text_first`/`image_first` + concurrent 256-tok text decode on `:8011`).
+
+### V3.7 vs V3.6 Quality & Speed Evals (True `C=4`, `3.0M` KV)
+
+| Metric (`SM121 / RoCE TP2 unqualified`) | V3.6 (`3.0M`, `C=4`) | **V3.7 (`3.0M`, `C=4`, Prod)** | Delta |
+| :--- | :---: | :---: | :---: |
+| **`spark-eval-v2` `composite_v2`** | `0.9088` | **`0.9463`** | **`+0.0375`** |
+| `empirical_v2` / `semantic_judge_v2` | `0.9065` / `0.9143` | **`0.9417` / `0.9571`** | **`+0.0352 / +0.0428`** |
+| `lane1_longctx_score` | `0.8333` | **`0.9933`** | **`+0.1600`** |
+| `degeneration_clean_rate` | `0.9565` | **`0.9783`** | **`+0.0218`** |
+| `tier1_protocol` / `tier1_vision` / `lane6_pass` | `1.0 / 1.0 / 1.0` | **`1.0 / 1.0 / 1.0`** | — |
+| `kl_valid_prompts` | `25.0` | **`25.0`** | — |
+| `speed_json_c1_tps` | `53.1` | **`62.83`** | **`+18.3%`** |
+| `speed_code_1k_c1_tps` | `27.75` | **`35.95`** | **`+29.5%`** |
+| `speed_prose_8k_c4_tps` | `47.65` | **`52.91`** | **`+11.0%`** |
+| `speed_code_8k_c4_tps` | `47.58` | **`54.91`** | **`+15.4%`** |
+| `speed_prefill_32k_tps` | `1,968.1` | **`2,036.7`** | **`+3.5%`** |
+| `speed_suite_wall_s` | `232.14s` | **`224.26s`** | **`−7.9s`** |
+| **`tool-eval-bench` Hard (109 scenarios)** | `94/100` (`206/218`, `100/6/3`) | **`94/100`** (`205/218`, `98/9/2`) | Dep **`77`** vs `76` |
+| `tool-eval-bench` wall / med turn | `2,509.5s` / `4.5s` | **`2,220.2s` / `4.4s`** | **`−289s` (`−11.5%`)** |
+
+### Fast-Gate Highlights (`:8011`, `3.125M` KV @ `C=4` Probe)
+- `c1_c4_bench.py`: `PROSE 1k/8k C=1` **`30.32 / 29.06 tok/s`** (`+6.7% / +7.4%`), `PROSE 1k/8k C=4` **`75.84 / 74.25 tok/s`** (`+3.8% / +4.6%`), `CODE 8k C=3` **`82.60 tok/s`** (`+30.2%`), `COUNT 1k C=3/C=4` **`138.83 / 175.13 tok/s`** (`+26.5% / +17.9%`), `PREFIX 32k/64k COLD` **`1,891 / 1,948 tok/s`** (`+3.0% / +2.0%`), `PREFIX 32k/64k WARM TTFT` **`156 / 159 ms`** (`−39.1% / −27.1%`).
+- `bench_constrained_json.py`: **`24/24`** exact schema (`T=0.0` **`43.80`** vs `42.14`, `T=0.6` **`42.24`** vs `41.46`, `Think-ON` **`40.78`** vs `38.98`).
+- `mixed_itl_bench.py --prefill-words 15000` (`75,040` ptok): `mean` **`160.4 ms`** (vs `174.2`), `max` **`757.5 ms`** (vs `824.4`), `p50 77.2` / `p99 696.1 ms`, `decode_stream 1` `62.38 s` (vs `67.49 s`).
+- `10×` cold RoCE stress: **`10/10 PASS`** (`0.51–0.68 s`).
+- Speculative GPU rounds (`c1_c4` `/metrics`): `b=4, w=2` **`82.15 ms/rd`** (vs `84.75`, `−3.1%`), `b=4, w=6` **`132.80 ms/rd`** (vs `138.67`, `−4.2%`).
