@@ -43,6 +43,18 @@
 ## Benchmarks
 
 <p align="center">
+  <img src="assets/speed-card-v37.png" alt="Mistral 5 Flash Recipe v3.7 real-world speeds on 2x DGX Spark GB10 SM121" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/tool-eval-bench-v37.png" alt="tool-eval-bench Hard Mode and spark-eval-v2 scorecard for Mistral 5 Flash Recipe v3.7" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/eval-scorecard-v37.png" alt="Mistral 5 Flash Recipe v3.6 vs v3.7 spark-eval-v2 and tool-eval-bench deltas" width="100%" />
+</p>
+
+<p align="center">
   <img src="assets/throughput-sweep.svg" alt="Flash V3.3 vs V3.6 vs V3.7 prefill, throughput, and eval comparison on 2x GB10 SM121" width="100%" />
 </p>
 

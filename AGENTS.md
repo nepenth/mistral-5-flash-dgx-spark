@@ -32,3 +32,11 @@ This repository documents and packages our **Hyperflare TP2 RoCEv2** serving rec
   ./scripts/check-privacy.sh --all
   ```
 - Configure repo-local git identity (`nepenth` / `16943149+nepenth@users.noreply.github.com`).
+
+## Release Assets (REQUIRED)
+
+- For every promoted recipe milestone, generate and commit both the `.svg` source and rendered `2×` `.png` (via `rsvg-convert -z 2`) inside `assets/`:
+  - `tool-eval-bench-<ver>.{svg,png}` (16-category `A`–`P` Hard Mode breakdown, `pass/partial/fail`, safety flags, and `spark-eval-v2` perf/quality strip).
+  - `speed-card-<ver>.{svg,png}` (single-user `C=1`, multi-user aggregate `C=4`, cold prefill, warm TTFT, and decode breakdown bars).
+  - `eval-scorecard-<ver>.{svg,png}` (`spark-eval-v2` quality deltas and `tool-eval-bench` vs prior champion).
+- Keep all graphics free of private domains/paths/hostnames and label recipe versions distinctly from Hyperflare versions (`Recipe v3.x`, not `Hyperflare v3.x`).

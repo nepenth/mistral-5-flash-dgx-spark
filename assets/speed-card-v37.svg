@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111b36"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="50%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="620" rx="18" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1200" height="6" rx="3" fill="url(#accent)"/>
+
+  <!-- Header -->
+  <text x="48" y="54" fill="#94a3b8" font-size="13" font-weight="600" letter-spacing="2">SPEED BENCHMARKS · 2× DGX SPARK (GB10 SM121) · ROCE V2 TP2</text>
+  <text x="48" y="96" fill="#f8fafc" font-size="33" font-weight="800">Mistral 5 Flash (Recipe v3.7) — Real-World Speeds</text>
+  <text x="48" y="124" fill="#cbd5e1" font-size="15">422B-A24B Pruned MXFP4+MXFP8 + Full BF16 Vision · 3.0M Hot KV @ C=4 · Hyperflare + Inline CSF</text>
+
+  <!-- 4 Top Hero Speed Tiles -->
+  <g transform="translate(48,150)">
+    <rect width="264" height="122" rx="12" fill="#131d36" stroke="#1f3b5c"/>
+    <text x="20" y="30" fill="#94a3b8" font-size="11.5" font-weight="700" letter-spacing="0.8">SINGLE-USER (C=1)</text>
+    <text x="20" y="76" fill="#10b981" font-size="38" font-weight="800">32–63 t/s</text>
+    <text x="20" y="103" fill="#cbd5e1" font-size="12">Prose 31.9 · Code 36.0 · JSON 62.8</text>
+  </g>
+  <g transform="translate(328,150)">
+    <rect width="264" height="122" rx="12" fill="#131d36" stroke="#1f3b5c"/>
+    <text x="20" y="30" fill="#94a3b8" font-size="11.5" font-weight="700" letter-spacing="0.8">MULTI-USER (AGG C=4)</text>
+    <text x="20" y="76" fill="#0ea5e9" font-size="38" font-weight="800">64–153 t/s</text>
+    <text x="20" y="103" fill="#cbd5e1" font-size="12">Prose 64.3 · Code 69.0 · Count 152.5</text>
+  </g>
+  <g transform="translate(608,150)">
+    <rect width="264" height="122" rx="12" fill="#131d36" stroke="#1f3b5c"/>
+    <text x="20" y="30" fill="#94a3b8" font-size="11.5" font-weight="700" letter-spacing="0.8">COLD PREFILL (32K / 64K)</text>
+    <text x="20" y="76" fill="#38bdf8" font-size="38" font-weight="800">2,037 t/s</text>
+    <text x="20" y="103" fill="#cbd5e1" font-size="12">32k 2,037 · 64k 2,026 t/s (30.4 s)</text>
+  </g>
+  <g transform="translate(888,150)">
+    <rect width="264" height="122" rx="12" fill="#131d36" stroke="#1f3b5c"/>
+    <text x="20" y="30" fill="#94a3b8" font-size="11.5" font-weight="700" letter-spacing="0.8">WARM TTFT (32K / 64K)</text>
+    <text x="20" y="76" fill="#a78bfa" font-size="38" font-weight="800">156 ms</text>
+    <text x="20" y="103" fill="#cbd5e1" font-size="12">32k hit (-39%) · 64k hit 228 ms</text>
+  </g>
+
+  <!-- Left Bottom Panel: Decode Bars -->
+  <g transform="translate(48,294)">
+    <rect width="540" height="274" rx="14" fill="#131d36" stroke="#26365f"/>
+    <text x="26" y="36" fill="#f8fafc" font-size="17" font-weight="700">Decode Throughput Breakdown (V3.7 vs V3.6)</text>
+    <text x="26" y="56" fill="#94a3b8" font-size="11.5">Shared linear scale (0–175 t/s) · green = V3.7, cyan = V3.6</text>
+
+    <!-- JSON C=1 (eval) -->
+    <text x="26" y="88" fill="#e2e8f0" font-size="12.5" font-weight="600">JSON C=1 (eval)</text>
+    <text x="514" y="88" text-anchor="end" fill="#10b981" font-size="12.5" font-weight="700">62.8 t/s (+18.3%)</text>
+    <rect x="26" y="96" width="488" height="8" rx="3" fill="#1e293b"/>
+    <rect x="26" y="96" width="148" height="8" rx="3" fill="#0ea5e9"/>
+    <rect x="26" y="106" width="488" height="9" rx="3" fill="#1e293b"/>
+    <rect x="26" y="106" width="175" height="9" rx="3" fill="#10b981"/>
+
+    <!-- Constrained JSON T=0 -->
+    <text x="26" y="136" fill="#e2e8f0" font-size="12.5" font-weight="600">Strict Schema JSON (T=0, 24/24)</text>
+    <text x="514" y="136" text-anchor="end" fill="#10b981" font-size="12.5" font-weight="700">43.8 t/s (+3.9%)</text>
+    <rect x="26" y="144" width="488" height="8" rx="3" fill="#1e293b"/>
+    <rect x="26" y="144" width="117" height="8" rx="3" fill="#0ea5e9"/>
+    <rect x="26" y="154" width="488" height="9" rx="3" fill="#1e293b"/>
+    <rect x="26" y="154" width="122" height="9" rx="3" fill="#10b981"/>
+
+    <!-- CODE 8k C=3 -->
+    <text x="26" y="184" fill="#e2e8f0" font-size="12.5" font-weight="600">CODE 8k C=3 (aggregate)</text>
+    <text x="514" y="184" text-anchor="end" fill="#10b981" font-size="12.5" font-weight="700">82.6 t/s (+30.2%)</text>
+    <rect x="26" y="192" width="488" height="8" rx="3" fill="#1e293b"/>
+    <rect x="26" y="192" width="177" height="8" rx="3" fill="#0ea5e9"/>
+    <rect x="26" y="202" width="488" height="9" rx="3" fill="#1e293b"/>
+    <rect x="26" y="202" width="230" height="9" rx="3" fill="#10b981"/>
+
+    <!-- COUNT 1k C=4 -->
+    <text x="26" y="232" fill="#e2e8f0" font-size="12.5" font-weight="600">COUNT 1k C=4 (aggregate peak)</text>
+    <text x="514" y="232" text-anchor="end" fill="#10b981" font-size="12.5" font-weight="700">175.1 t/s (+17.9%)</text>
+    <rect x="26" y="240" width="488" height="8" rx="3" fill="#1e293b"/>
+    <rect x="26" y="240" width="414" height="8" rx="3" fill="#0ea5e9"/>
+    <rect x="26" y="250" width="488" height="9" rx="3" fill="#1e293b"/>
+    <rect x="26" y="250" width="488" height="9" rx="3" fill="#10b981"/>
+  </g>
+
+  <!-- Right Bottom Panel: Responsiveness & Quality Summary -->
+  <g transform="translate(612,294)">
+    <rect width="540" height="274" rx="14" fill="#131d36" stroke="#26365f"/>
+    <text x="26" y="36" fill="#f8fafc" font-size="17" font-weight="700">Long-Context, Tail Latency &amp; Eval Parity</text>
+    <text x="26" y="56" fill="#94a3b8" font-size="11.5">Measured on live dual-Spark TP2 RoCEv2 cluster (263.4s boot)</text>
+
+    <!-- Row grid -->
+    <g transform="translate(26,78)">
+      <rect width="236" height="78" rx="10" fill="#192544" stroke="#2c3f70"/>
+      <text x="16" y="24" fill="#94a3b8" font-size="11" font-weight="700">PROSE 8K C=4 (AGG)</text>
+      <text x="16" y="56" fill="#38bdf8" font-size="25" font-weight="800">74.3 t/s</text>
+      <text x="220" y="56" text-anchor="end" fill="#34d399" font-size="12" font-weight="700">+4.6%</text>
+    </g>
+    <g transform="translate(278,78)">
+      <rect width="236" height="78" rx="10" fill="#192544" stroke="#2c3f70"/>
+      <text x="16" y="24" fill="#94a3b8" font-size="11" font-weight="700">CODE 1K C=1 (EVAL)</text>
+      <text x="16" y="56" fill="#38bdf8" font-size="25" font-weight="800">36.0 t/s</text>
+      <text x="220" y="56" text-anchor="end" fill="#34d399" font-size="12" font-weight="700">+29.5%</text>
+    </g>
+    <g transform="translate(26,170)">
+      <rect width="236" height="78" rx="10" fill="#192544" stroke="#2c3f70"/>
+      <text x="16" y="24" fill="#94a3b8" font-size="11" font-weight="700">75K MIXED ITL (P50 / MEAN)</text>
+      <text x="16" y="56" fill="#a78bfa" font-size="22" font-weight="800">77 / 160 ms</text>
+      <text x="220" y="56" text-anchor="end" fill="#34d399" font-size="11.5" font-weight="700">-7.9%</text>
+    </g>
+    <g transform="translate(278,170)">
+      <rect width="236" height="78" rx="10" fill="#0f2f2b" stroke="#10b981"/>
+      <text x="16" y="24" fill="#94a3b8" font-size="11" font-weight="700">QUALITY &amp; TOOL-EVAL</text>
+      <text x="16" y="56" fill="#34d399" font-size="22" font-weight="800">0.946 / 94</text>
+      <text x="220" y="56" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-weight="600">Vision 9/9</text>
+    </g>
+  </g>
+
+  <!-- Footer -->
+  <text x="48" y="596" fill="#64748b" font-size="12">github.com/nepenth/mistral-5-flash-dgx-spark · Dual-rail 200GbE ConnectX-7 RoCEv2 · 1M Context · 0 B Swap · 0 Xids</text>
+</svg>
