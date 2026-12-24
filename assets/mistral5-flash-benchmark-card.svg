@@ -12,7 +12,7 @@
   </defs>
   <rect width="1200" height="380" rx="18" fill="url(#bg)"/>
   <rect x="0" y="0" width="1200" height="6" rx="3" fill="url(#accent)"/>
-  <text x="52" y="66" fill="#94a3b8" font-size="14" font-weight="600" letter-spacing="2">HYPERFLARE V3.7 (PROD) · 2× DGX SPARK (GB10 SM121) · ROCE V2 TP2 UNQUALIFIED</text>
+  <text x="52" y="66" fill="#94a3b8" font-size="14" font-weight="600" letter-spacing="2">HYPERFLARE V3.7 (PROD) · 2× DGX SPARK (GB10 SM121) · ROCE V2 TP2</text>
   <text x="52" y="114" fill="#f8fafc" font-size="38" font-weight="800">Mistral 5 Flash Pruned MXFP4+MXFP8 + Vision</text>
   <text x="52" y="148" fill="#cbd5e1" font-size="17">TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300 · Full BF16 Pixtral ViT · #628/#664/#679/#683 + Inline CSF + #1407</text>
 

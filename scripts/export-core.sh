@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Export Mistral 5 Flash Pruned MXFP4+MXFP8 + BF16 Pixtral Vision (TP2 RoCEv2).
-# Qualification: SM121 / RoCE TP2 unqualified.
+# Environment: SM121 / RoCEv2 TP2 (community-validated; upstream targets SM120 PCIe).
 # Run rank 1 first (`ROLE=rank1`), then rank 0 (`ROLE=rank0`).
 set -euo pipefail
 

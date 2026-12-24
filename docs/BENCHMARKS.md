@@ -1,4 +1,4 @@
-# Detailed Verified Benchmarks (`SM121 / RoCE TP2 unqualified`)
+# Detailed Verified Benchmarks (`SM121 / RoCEv2 TP2`)
 
 All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`GB10 SM121`, `123 GiB` unified LPDDR5X/node, dual-rail 200GbE ConnectX-7 RoCEv2) cluster running `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300` (rev `ad015955e04c32b54ed38f74f515667fb73bdd0e`) with full BF16 Pixtral Vision.
 
@@ -108,7 +108,7 @@ All measurements were collected on a 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`G
 
 V3.4 (`--packed-prefill` + upstream `#1352` last-full-prefill-chunk ephemeral checkpoint + `#1349` RoCE final-hop inline small payloads, `48` CUDA graphs, `1,153` kernels, `98,846.49 MiB` retained rank 0, `3.125M` KV @ `C=4`, `--scheduler-policy balanced`) was evaluated end-to-end against V3.3:
 
-| Metric (`SM121 / RoCE TP2 unqualified`) | V3.3 (`throughput` / `balanced`) | V3.4 (`balanced`) | Outcome |
+| Metric (`SM121 / RoCEv2 TP2`) | V3.3 (`throughput` / `balanced`) | V3.4 (`balanced`) | Outcome |
 | :--- | :---: | :---: | :--- |
 | **`spark-eval-v2` `composite_v2`** | **`0.9453`** (`throughput`) | `0.8831` | **`−0.0622`** (client timeout, see below) |
 | **`lane1_longctx_score`** | **`0.9867`** | `0.8333` | `l1-compaction-64k` hit 120s `ReadTimeout` (`120.103s` vs `96.874s`) |
@@ -145,7 +145,7 @@ Synthetic parity across **15/15 shapes × 3 modes** (`E=512, H=1536, N=2816`, fo
 | `M=256` | `11,193.0 µs` (`B_p2`) | **`10,655.6 µs`** (`dyn128_C`) | **`−4.8%` vs `B_p2` / `−10.2%` vs `A_mat`** |
 | `M=1024` | `11,979.1 µs` (`B_p2`) | **`11,430.0 µs`** (`dyn128_C`) | **`−4.6%` vs `B_p2` / `−9.9%` vs `A_mat`** |
 
-### End-to-End Comparison (`SM121 / RoCE TP2 unqualified`, `3.0M` KV @ `C=4`)
+### End-to-End Comparison (`SM121 / RoCEv2 TP2`, `3.0M` KV @ `C=4`)
 
 | Metric | V3.3 (`throughput` / `balanced`) | V3.5 (`balanced`) | **V3.6 (`balanced`, Prod)** | V3.6 vs Prior |
 | :--- | :---: | :---: | :---: | :---: |
@@ -185,7 +185,7 @@ Fresh export (`--no-reuse-weights`, full BF16 Pixtral Vision, `CUDA_DEVICE_MAX_C
 - `flashinfer`: `#699` + `#703` + **`#736`** (`96aa9ed8` during export; updated upstream to `6e798925`) + 9 Dec 23 GB10 L2 streaming PRs.
 - `hyperflare-inference`: `origin/main` (incl. merged `#1364` multi-rank `grammar_delivery`, `#1359` unified-DRAM topology, `#1324` `--checkpoint-token-file`) + `#1349` + `#880` + **`#1407`** (`Self::is_text_only_prefill_request` guard in `policy.rs` and `service.rs`, fixing `256×256` Pixtral Vision `0/3 → 9/9` solo + concurrent).
 
-### Export & Runtime Footprint (`SM121 / RoCE TP2 unqualified`)
+### Export & Runtime Footprint (`SM121 / RoCEv2 TP2`)
 - **Export:** `1h36m48s`, `46` CUDA graphs, `1,072` kernels in `864` modules (`288.09 MiB` cubin data, not resident VRAM).
 - **Retained storage:** **`98,882.49 MiB` (rank 0) / `99,104.49 MiB` (rank 1)** vs V3.6 `99,110.49 / 99,314.49 MiB` (**`−228 / −210 MiB`**, weights `97,202.06 / 97,424.93` vs `97,412.44 / 97,635.31 MiB` = **`−210.38 MiB/GPU`**).
 - **KV & Concurrency:** `3.125M` (`3,276,800` tokens, `13.3 GiB`) fit at `C=4` when page cache was low (`0.39 GiB`), but stepped down to `C=3` when `6.61 GiB` of build page cache was present; production profile pins **`--max-concurrency 4 --kv-cache-limit 3145728`** (`3.0M` = `12.7 GiB`, `292` snapshot slots, `1.09–1.22 GiB` spare cache budget margin) for deterministic `C=4`.
@@ -193,7 +193,7 @@ Fresh export (`--no-reuse-weights`, full BF16 Pixtral Vision, `CUDA_DEVICE_MAX_C
 
 ### V3.7 vs V3.6 Quality & Speed Evals (True `C=4`, `3.0M` KV)
 
-| Metric (`SM121 / RoCE TP2 unqualified`) | V3.6 (`3.0M`, `C=4`) | **V3.7 (`3.0M`, `C=4`, Prod)** | Delta |
+| Metric (`SM121 / RoCEv2 TP2`) | V3.6 (`3.0M`, `C=4`) | **V3.7 (`3.0M`, `C=4`, Prod)** | Delta |
 | :--- | :---: | :---: | :---: |
 | **`spark-eval-v2` `composite_v2`** | `0.9088` | **`0.9463`** | **`+0.0375`** |
 | `empirical_v2` / `semantic_judge_v2` | `0.9065` / `0.9143` | **`0.9417` / `0.9571`** | **`+0.0352 / +0.0428`** |

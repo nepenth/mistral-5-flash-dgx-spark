@@ -1,6 +1,6 @@
 # Build, Export & Serve Guide
 
-> **Qualification:** All 2× GB10 NemoChonk TP2 steps below are **`SM121 / RoCE TP2 unqualified`**.
+> **Environment:** Community-validated on 2× GB10 SM121 over dual-rail 200GbE ConnectX-7 RoCEv2 TP2 (upstream Hyperflare targets SM120 PCIe).
 
 ## 1. Prerequisites
 

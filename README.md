@@ -7,7 +7,7 @@
 [![Hardware](https://img.shields.io/badge/Hardware-2%C3%97%20DGX%20Spark%20%2F%20GB10%20SM121-0ea5e9?style=for-the-badge&logo=nvidia&logoColor=white)](#architecture--123-gib-memory-budget)
 [![Weights](https://img.shields.io/badge/Weights-Pruned%20MXFP4%2BMXFP8%20%2B%20BF16%20Vision-10b981?style=for-the-badge)](#architecture--123-gib-memory-budget)
 [![Context](https://img.shields.io/badge/Context-1M%20Window%20%C2%B7%203.0M%20Hot%20KV%20%40%20C%3D4-06b6d4?style=for-the-badge)](#architecture--123-gib-memory-budget)
-[![Status](https://img.shields.io/badge/Qualification-SM121%20%2F%20RoCE%20TP2%20Unqualified-f59e0b?style=for-the-badge)](#hardware--model-compatibility)
+[![Setup](https://img.shields.io/badge/Setup-Community%20SM121%20TP2-0ea5e9?style=for-the-badge)](#hardware--model-compatibility)
 [![License](https://img.shields.io/badge/License-MIT-334155?style=for-the-badge)](LICENSE)
 
 <p align="center">
@@ -24,7 +24,7 @@
 
 </div>
 
-> **Qualification Notice:** All 2× NVIDIA DGX Spark (`GB10 SM121`, dual-rail 200GbE ConnectX-7 RoCEv2) NemoChonk TP2 benchmarks, configs, and PR validation notes in this repository are **`SM121 / RoCE TP2 unqualified`**.
+> **Environment Note:** Community-validated on 2× NVIDIA DGX Spark (`GB10 SM121`, dual-rail 200GbE ConnectX-7 RoCEv2 TP2). Upstream Hyperflare recipes officially target SM120 PCIe.
 >
 > **Production Winner:** Flash **V3.7 (`--scheduler-policy balanced`, explicit `--max-concurrency 4`, `3.0M` KV, `#628` + `#664` + `#679` + `#683` + full Phase-1+2 inline CSF + L2 streaming + `#1349` + `#1364` + helios `#1407`)** is promoted to production (`:8000`, `spark-llm`, `systemd`), superseding V3.6. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md#10-flash-v37-628--664--679--683--helios-1407-mixedvision-fix--promoted) for full V3.7 results, [Section 9](docs/BENCHMARKS.md#9-flash-v35--v36-l2-streaming--full-phase-1phase-2-inline-csf--promoted) for V3.5/V3.6 + KL parity, and [Section 8](docs/BENCHMARKS.md#8-v34-ablation-rejected--v33-balanced-promoted) for the rejected V3.4 ablation.
 
@@ -46,7 +46,7 @@
   <img src="assets/throughput-sweep.svg" alt="Flash V3.3 vs V3.6 vs V3.7 prefill, throughput, and eval comparison on 2x GB10 SM121" width="100%" />
 </p>
 
-| Metric (`SM121 / RoCE TP2 unqualified`) | Flash V3.3 (`thr` / `bal`) | Flash V3.6 (`balanced`) | **Flash V3.7 (`balanced`, Prod)** |
+| Metric (`SM121 / RoCEv2 TP2`) | Flash V3.3 (`thr` / `bal`) | Flash V3.6 (`balanced`) | **Flash V3.7 (`balanced`, Prod)** |
 | :--- | :---: | :---: | :---: |
 | **KV Cache @ Explicit `C=4`** | `3.0M` (`12.7 GiB`) | `3.0M` (`12.7 GiB`) | **`3.0M` (`12.7 GiB`)** |
 | **Retained Storage (r0 / r1)** | — | `99,110 / 99,314 MiB` | **`98,882 / 99,104 MiB`** (`−210.38 MiB/GPU` wt) |
@@ -120,7 +120,7 @@ Full reproducible build and patching steps live in [docs/BUILD.md](docs/BUILD.md
 ## Hardware & Model Compatibility
 
 - **Validated hardware:** 2× NVIDIA DGX Spark / ASUS Ascent GX10 (`GB10 SM121`, `123 GiB` unified LPDDR5X/node, dual-rail 200GbE ConnectX-7 RoCEv2).
-- **Qualification:** **`SM121 / RoCE TP2 unqualified`**.
+- **Upstream Matrix:** Community-validated on 2× GB10 SM121 / RoCEv2 TP2 (upstream Hyperflare targets SM120 PCIe).
 - **Model checkpoint:** [`TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300`](https://huggingface.co/TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300) @ rev `ad015955e04c32b54ed38f74f515667fb73bdd0e`.
 
 ---

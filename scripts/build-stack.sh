@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Hyperflare + FlashInfer + hyperflare-recipes stack for Mistral 5 Flash
-# on 2x NVIDIA DGX Spark (GB10 SM121 / RoCE TP2 unqualified).
+# on 2x NVIDIA DGX Spark (GB10 SM121 / RoCEv2 TP2).
 set -euo pipefail
 
 SRC_ROOT="${SRC_ROOT:-/opt/flare/src/hyperflare-flash}"

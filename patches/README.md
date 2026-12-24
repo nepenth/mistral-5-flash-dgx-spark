@@ -1,6 +1,6 @@
 # Patches
 
-All 2× GB10 NemoChonk TP2 validation runs referenced here are **`SM121 / RoCE TP2 unqualified`**.
+All 2× GB10 NemoChonk TP2 runs referenced here are community-validated on dual-rail 200GbE ConnectX-7 RoCEv2 (`SM121 / RoCEv2 TP2`; upstream targets SM120 PCIe).
 
 ## Upstream PR Patches
 

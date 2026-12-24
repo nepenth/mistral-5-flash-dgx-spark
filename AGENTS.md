@@ -5,7 +5,7 @@ This repository documents and packages our **Hyperflare TP2 RoCEv2** serving rec
 ## Quick Orientation
 
 - **Primary Model:** `TTGAI/NemoChonk-Flash-422B-A24B-MXFP4-MXFP8-1xB300` (dead-neuron width-pruned MXFP4 routed experts + MXFP8 dense/attention + BF16 GDP/latent/Pixtral ViT, 1M context, depth-5 MTP, lossless NVFP4 draft head, lossless BF12 `lm_head`).
-- **Qualification Label (REQUIRED):** Always label 2× GB10 NemoChonk TP2 benchmarks, configs, and PR validation notes **`SM121 / RoCE TP2 unqualified`**.
+- **Target Platform Note:** 2× GB10 SM121 over dual-rail RoCEv2 TP2 is a community-validated setup (upstream Hyperflare targets SM120 PCIe). Only add upstream's `unqualified` tag inside upstream Hyperflare PRs if reviewers expect it.
 - **Zero External Comparisons:** Keep this repository standalone. Do not add comparative tables, claims, or references to other community recipes or inference engines.
 - **Keep Vision Full BF16:** Do not quantize the Pixtral 30-layer vision encoder; it occupies only ~1.6 GiB/node (`~0.8 GiB/rank` max savings is not worth vision precision loss).
 
